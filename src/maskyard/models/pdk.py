@@ -421,7 +421,7 @@ class Pdk(SQLModel, table=True):
                         cell.pcell_id = pcell_id
                         cell.hashkey = key_bytes
                         cell_info = cell.info
-                        cell_settings = cell.settings
+                        cell_settings = cell.parameters
                         cell_settings.data = {
                             name: serialize_setting(value)
                             for name, value in params.items()

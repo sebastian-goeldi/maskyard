@@ -204,12 +204,12 @@ def test_pcell_persists_json_settings(test_engine: Engine, use_writer: bool) -> 
         assert saved.pcell is not None
         assert saved.pcell.name == "component"
         assert saved.info["labels"] == {"core": ["strip", None]}
-        widths = saved.settings["widths"]
+        widths = saved.parameters["widths"]
         assert widths == {"core": [3.0, 4.5]}
         assert isinstance(widths, dict)
         assert isinstance(widths["core"], list)
         assert isinstance(widths["core"][0], float)
-        assert saved.settings["layer"] == f"!#LayerInfo {layer}"
+        assert saved.parameters["layer"] == f"!#LayerInfo {layer}"
         assert saved.bbox().width() == 3
 
 

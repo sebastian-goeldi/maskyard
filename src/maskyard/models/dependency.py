@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from hashlib import sha256
 from typing import TYPE_CHECKING
 
@@ -14,6 +15,10 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 
+def _utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
 class Dependency(SQLModel, table=True):
     id: int | None = Field(default=None, primary_key=True)
     path: Path = Field(unique=True, sa_type=PathType)
@@ -22,10 +27,17 @@ class Dependency(SQLModel, table=True):
     pcells: list[PCell] = Relationship(
         sa_relationship=relationship("PCell", back_populates="dependency")
     )
+    creation_time: datetime = Field(default_factory=_utc_now)
+    update_time: datetime = Field(
+        default_factory=_utc_now, sa_column_kwargs={"onupdate": _utc_now}
+    )
 
 
 def find_and_clean_changed_dependencies(session: Session) -> None:
-    """Evict affected cells and update hashes in the caller's transaction."""
+    """Evict affected cells and commit the deletions and new hashes together.
+
+    Pass a dedicated session so the commit applies only to cleanup work.
+    """
     changed: list[tuple[Dependency, str]] = []
     for dependency in session.exec(select(Dependency)).all():
         with dependency.path.open("rb") as f:

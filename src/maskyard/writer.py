@@ -16,7 +16,7 @@ from sqlmodel import Session
 
 from . import engine as database
 from . import kdb
-from .models.cell import Cell, CellInfo, CellSettings
+from .models.cell import Cell, CellInfo, CellParameters
 from .models.geometry import Geometry, Layout
 from .models.instance import Instance
 from .models.port import CellPort
@@ -135,7 +135,7 @@ class CellWrite:
             name=cell.name,
             geometry=geometry,
             info=deepcopy(cell.info.data),
-            settings=deepcopy(cell.settings.data),
+            settings=deepcopy(cell.parameters.data),
             instances=tuple(instances),
             ports=tuple(ports),
             pcell_id=cell.pcell_id,
@@ -290,7 +290,7 @@ class CellWriter:
         )
         cell.geometry = Geometry(id=None, layout=layout)
         cell.info = CellInfo(id=None, data=deepcopy(data.info))
-        cell.settings = CellSettings(id=None, data=deepcopy(data.settings))
+        cell.parameters = CellParameters(id=None, data=deepcopy(data.settings))
         for spec in data.ports:
             transformation = PortTrans().process_result_value(
                 spec.transformation, session.get_bind().dialect

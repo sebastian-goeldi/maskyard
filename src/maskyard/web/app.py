@@ -12,7 +12,7 @@ from starlette.middleware.gzip import GZipMiddleware
 
 from ..config import settings
 from ..engine import session_context
-from ..models.cell import Cell, CellInfo, CellSettings
+from ..models.cell import Cell, CellInfo, CellParameters
 from ..models.instance import Instance
 from ..models.pcell import PCell
 from .layer_styles import load_layer_styles
@@ -108,7 +108,7 @@ def cell_page(request: Request, cell_id: int) -> HTMLResponse:
         if cell is None:
             raise HTTPException(status_code=404, detail="Cell not found")
         info = session.get(CellInfo, cell_id)
-        settings = session.get(CellSettings, cell_id)
+        settings = session.get(CellParameters, cell_id)
         info_data = info.data if info is not None else None
         settings_data = settings.data if settings is not None else None
 

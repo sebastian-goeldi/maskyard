@@ -49,7 +49,9 @@ class Cell(SQLModel, Transformable, table=True):
     geometry: Geometry = Relationship(back_populates="cell", cascade_delete=True)
 
     info: CellInfo = Relationship(back_populates="cell", cascade_delete=True)
-    settings: CellSettings = Relationship(back_populates="cell", cascade_delete=True)
+    parameters: CellParameters = Relationship(
+        back_populates="cell", cascade_delete=True
+    )
 
     pcell_id: int | None = Field(
         default=None, foreign_key="pcell.id", ondelete="CASCADE"
@@ -621,9 +623,9 @@ class CellInfo(SQLModel, table=True):
         self.data[name] = value
 
 
-class CellSettings(SQLModel, table=True):
+class CellParameters(SQLModel, table=True):
     id: int | None = Field(foreign_key="cell.id", primary_key=True)
-    cell: Cell = Relationship(back_populates="settings")
+    cell: Cell = Relationship(back_populates="parameters")
     data: dict[str, JSONSerializable] = Field(default_factory=dict, sa_type=JSON)
 
     def __getitem__(self, name: str) -> JSONSerializable:
@@ -704,7 +706,7 @@ def create_cell(
 
     cell = Cell(name=name, pdk=pdk)
     cell.info = CellInfo(id=None)
-    cell.settings = CellSettings(id=None)
+    cell.parameters = CellParameters(id=None)
     cell.geometry = Geometry(id=None)
     if persist:
         get_session().add(cell)

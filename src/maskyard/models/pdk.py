@@ -108,7 +108,7 @@ class RemotePCell[**PCellParams]:
         type_hints_serializer: _SerializerMap | None,
     ) -> None:
         """Store the PCell function and database settings for remote submissions."""
-        self._pcell_function = pcell_function
+        self.__wrapped__ = pcell_function
         self._pdk_name = pdk_name
         self._database_url = database_url
         self._signature = signature
@@ -160,7 +160,7 @@ class RemotePCell[**PCellParams]:
                 else:
                     return ref
             ref = ray.remote(_run_remote_pcell).remote(
-                self._pcell_function,
+                self.__wrapped__,
                 self._pdk_name,
                 self._database_url,
                 args,

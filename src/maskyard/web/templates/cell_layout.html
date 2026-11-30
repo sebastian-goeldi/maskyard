@@ -8,14 +8,14 @@
     </label>
     <span class="text-body-secondary small">Drag to pan and scroll to zoom.</span>
   </div>
-  <div id="cell-layout" class="border rounded" role="img" aria-label="Layout geometry for {{ cell.name }}"
+  <div id="cell-layout" class="border rounded" role="img" aria-label="Layout geometry for {{ cell.name }}" data-bs-theme="dark"
        style="height: min(70vh, 800px); min-height: 420px; overflow: hidden; touch-action: none; position: relative;">
     <div class="small text-body-secondary" style="position: absolute; z-index: 1; left: 12px; right: 12px; bottom: 12px; display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 12px; pointer-events: none;">
-      <div style="background: rgba(255, 255, 255, .9); border-radius: 4px; padding: 4px 8px;">
+      <div class="layout-readout">
         <span id="layout-scale-label"></span>
         <div id="layout-scale-bar" style="height: 8px; border: 2px solid currentColor; border-top: 0;"></div>
       </div>
-      <div id="layout-position" style="background: rgba(255, 255, 255, .9); border-radius: 4px; padding: 4px 8px; white-space: nowrap;"></div>
+      <div id="layout-position" class="layout-readout text-nowrap"></div>
     </div>
   </div>
   <p id="layout-status" class="text-body-secondary small mt-2" aria-live="polite"></p>

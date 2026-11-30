@@ -1,3 +1,4 @@
+const graphHost = document.getElementById("cell-graph");
 const elements = JSON.parse(document.getElementById("graph-data").textContent);
 const selectedId = elements.find((element) => element.classes === "selected").data.id;
 const parents = new Map();
@@ -41,8 +42,8 @@ for (const element of elements) {
   if (element.data.source !== undefined) continue;
   const { id } = element.data;
   if (id === selectedId) {
-    element.data.fill = "#343a40";
-    element.data.border = "#ffc107";
+    element.data.fill = "#15171c";
+    element.data.border = "#ff7a2e";
     element.data.relation = "Selected cell";
   } else if (ancestorDepth.has(id)) {
     const depth = ancestorDepth.get(id);
@@ -61,10 +62,13 @@ for (const element of elements) {
   }
 }
 
-const graph = cytoscape({
-  container: document.getElementById("cell-graph"),
-  elements,
-  style: [
+function graphStyle() {
+  const theme = getComputedStyle(graphHost);
+  const text = theme.getPropertyValue("--bs-body-color").trim();
+  const surface = theme.getPropertyValue("--bs-tertiary-bg").trim();
+  const edge = theme.getPropertyValue("--maskyard-edge").trim();
+  const accent = theme.getPropertyValue("--maskyard-accent").trim();
+  return [
     {
       selector: "node",
       style: {
@@ -89,21 +93,28 @@ const graph = cytoscape({
       style: {
         label: "data(countLabel)",
         "font-size": 11,
-        "text-background-color": "#fff",
+        color: text,
+        "text-background-color": surface,
         "text-background-opacity": 0.85,
         "text-background-padding": 2,
         width: 2,
-        "line-color": "#adb5bd",
-        "target-arrow-color": "#adb5bd",
+        "line-color": edge,
+        "target-arrow-color": edge,
         "target-arrow-shape": "triangle",
         "curve-style": "bezier",
       },
     },
     {
       selector: "edge.highlighted",
-      style: { "line-color": "#0d6efd", "target-arrow-color": "#0d6efd", width: 4 },
+      style: { "line-color": accent, "target-arrow-color": accent, width: 4 },
     },
-  ],
+  ];
+}
+
+const graph = cytoscape({
+  container: graphHost,
+  elements,
+  style: graphStyle(),
   layout: {
     name: "breadthfirst",
     directed: true,
@@ -113,6 +124,7 @@ const graph = cytoscape({
     spacingFactor: 1.75,
   },
 });
+document.addEventListener("maskyard-theme-change", () => graph.style(graphStyle()));
 
 const detail = document.getElementById("graph-detail");
 const hint = detail.textContent;

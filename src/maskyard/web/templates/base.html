@@ -1,0 +1,83 @@
+<!doctype html>
+{% macro theme_icon(mode) %}
+  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+       stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    {% if mode == 'system' %}
+    <rect x="3" y="4" width="18" height="13" rx="2"/>
+    <path d="M12 17v4m-4 0h8"/>
+    {% elif mode == 'light' %}
+    <circle cx="12" cy="12" r="4"/>
+    <path d="M12 2v2m0 16v2M2 12h2m16 0h2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4m0-14.2-1.4 1.4M6.3 17.7l-1.4 1.4"/>
+    {% else %}
+    <path d="M20.9 13.4A9 9 0 0 1 10.6 3.1a9 9 0 1 0 10.3 10.3Z"/>
+    {% endif %}
+  </svg>
+{% endmacro %}
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{% block title %}Maskyard{% endblock %}</title>
+    <link rel="icon" type="image/svg+xml" href="{{ url_for('static', path='/maskyard-icon.svg') }}">
+    <script src="{{ url_for('static', path='/theme.js') }}"></script>
+    <link rel="stylesheet" href="{{ url_for('static', path='/bootstrap.min.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', path='/theme.css') }}">
+    {% block head %}{% endblock %}
+  </head>
+  <body>
+    <nav class="navbar navbar-expand bg-body-tertiary border-bottom" aria-label="Main navigation">
+      <div class="container flex-wrap row-gap-2">
+        <a class="navbar-brand d-inline-flex align-items-center gap-2" href="{{ url_for('index') }}">
+          <svg class="brand-mark" viewBox="0 0 224 224" width="32" height="32" aria-hidden="true">
+            <g class="brand-accent" fill="none" stroke-width="16">
+              <path d="M90 48 H156 A20 20 0 0 1 176 68" stroke-linecap="round"/>
+              <circle cx="48" cy="48" r="20"/>
+            </g>
+            <g fill="currentColor">
+              <path d="M28 132 V92 L68 132 Z M92 132 V92 L132 132 Z"
+                    stroke="currentColor" stroke-width="16" stroke-linejoin="round"/>
+              <path d="M21.42 165.67 A12 12 0 0 1 32 148 H192 A12 12 0 0 1 202.58 165.67 L188.26 192.39 A22 22 0 0 1 168.87 204 H55.13 A22 22 0 0 1 35.74 192.39 Z"/>
+            </g>
+            <rect class="brand-accent" x="148" y="84" width="56" height="56" rx="12"/>
+          </svg>
+          Maskyard
+        </a>
+        <ul class="navbar-nav me-auto">
+          <li class="nav-item">
+            <a class="nav-link{% if active_page in ('catalog', 'cell') %} active{% endif %}"
+               {% if active_page == 'catalog' %}aria-current="page"{% endif %}
+               href="{{ url_for('index') }}">Cells</a>
+          </li>
+          {% if request.app.state.pcell_forms %}
+          <li class="nav-item">
+            <a class="nav-link{% if active_page == 'build' %} active{% endif %}"
+               {% if active_page == 'build' %}aria-current="page"{% endif %}
+               href="{{ url_for('build_page') }}">Build PCell</a>
+          </li>
+          {% endif %}
+        </ul>
+        <div class="dropdown" id="theme-control" hidden>
+          <button class="btn btn-outline-secondary btn-sm dropdown-toggle" id="theme-toggle"
+                  type="button" data-bs-toggle="dropdown" aria-expanded="false" aria-label="Theme">
+            <span id="theme-icon">{{ theme_icon('system') }}</span>
+          </button>
+          <ul class="dropdown-menu dropdown-menu-end text-center" aria-labelledby="theme-toggle">
+            {% for mode in ('system', 'light', 'dark') %}
+            <li>
+              <button class="dropdown-item" type="button" data-theme-mode="{{ mode }}"
+                      aria-label="{{ mode|capitalize }}" aria-pressed="false" title="{{ mode|capitalize }}">
+                {{ theme_icon(mode) }}
+              </button>
+            </li>
+            {% endfor %}
+          </ul>
+        </div>
+      </div>
+    </nav>
+    <main class="container py-5">
+      {% block content %}{% endblock %}
+    </main>
+    <script defer src="{{ url_for('static', path='/bootstrap.bundle.min.js') }}"></script>
+    {% block scripts %}{% endblock %}
+  </body>
+</html>

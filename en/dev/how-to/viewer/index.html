@@ -603,6 +603,23 @@
         
       
       
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Open the layout viewer
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
       <a href="././" class="md-nav__link md-nav__link--active">
         
   
@@ -618,6 +635,37 @@
   
 
       </a>
+      
+        
+
+
+<nav class="md-nav md-nav--secondary" aria-label="On this page">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      On this page
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#build-pcell-variants" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Build PCell variants
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
       
     </li>
   
@@ -810,6 +858,11 @@
                       
                     
                     
+                      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+                      <div class="md-sidebar-button__wrapper">
+                        <label class="md-sidebar-button" for="__toc"></label>
+                      </div>
+                    
                   
                   <div class="md-sidebar__inner">
                     
@@ -821,6 +874,25 @@
   
     
   
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      On this page
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#build-pcell-variants" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Build PCell variants
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
   
 </nav>
                   </div>
@@ -845,6 +917,45 @@
 <p>Open <a href="http://127.0.0.1:8000/">http://127.0.0.1:8000/</a> and select a cell. The cell page shows its hierarchy and layout. Use <strong>Fit layout</strong>, the grid control, and the layer toggles to inspect the geometry. Try the <a href="../../examples/mzi/">30-MZI example</a> for a hierarchy with multiple layers.</p>
 <p>The web app serves bundled assets and generates compressed geometry chunks as needed. SQLite writes invalidate cached cells on their next request. Set <code>MASKYARD_LAYOUT_CACHE_DIR</code> to choose the output directory, or warm the cache with <code>uv run --locked --extra web maskyard-build-render-cache</code> using the same database environment.</p>
 <p>Set <code>MASKYARD_LAYOUT_LAYER_PROPERTIES</code> to a KLayout <code>.lyp</code> file to customize layer colors, visibility, outlines, and fills. Unmatched layers retain the default styles. Built-in stipples beyond solid and hollow use a default pattern. Reload the viewer after editing the file.</p>
+<h2 id="build-pcell-variants">Build PCell variants</h2>
+<p>Pass builders to <code>create_app</code> to expose them in the viewer. <strong>Build PCell</strong> appears in the navigation bar as soon as you configure a builder, even if the database has no saved cells. A builder must produce a <code>Cell</code> saved to the viewer database. The <code>@pdk.pcell</code> wrapper handles saving and variant reuse. Plain synchronous functions must save the cell themselves.</p>
+<div class="highlight"><pre><span></span><code><span class="sd">"""Expose a PCell in the local Maskyard viewer."""</span>
+
+<span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">Annotated</span>
+
+<span class="kn">from</span><span class="w"> </span><span class="nn">pydantic</span><span class="w"> </span><span class="kn">import</span> <span class="n">Field</span>
+
+<span class="kn">from</span><span class="w"> </span><span class="nn">maskyard</span><span class="w"> </span><span class="kn">import</span> <span class="n">Cell</span><span class="p">,</span> <span class="n">Pdk</span><span class="p">,</span> <span class="n">get_or_create_pdk</span><span class="p">,</span> <span class="n">kdb</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">maskyard.config</span><span class="w"> </span><span class="kn">import</span> <span class="n">to_dbu</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">maskyard.typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">um</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">maskyard.web</span><span class="w"> </span><span class="kn">import</span> <span class="n">create_app</span>
+
+<span class="n">pdk</span> <span class="o">=</span> <span class="n">Pdk</span><span class="p">(</span><span class="n">name</span><span class="o">=</span><span class="s2">"viewer_example"</span><span class="p">)</span>
+
+
+<span class="nd">@pdk</span><span class="o">.</span><span class="n">pcell</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">straight</span><span class="p">(</span>
+    <span class="n">length</span><span class="p">:</span> <span class="n">Annotated</span><span class="p">[</span><span class="n">um</span><span class="p">,</span> <span class="n">Field</span><span class="p">(</span><span class="n">gt</span><span class="o">=</span><span class="mi">0</span><span class="p">)]</span> <span class="o">=</span> <span class="mf">10.0</span><span class="p">,</span>
+    <span class="o">*</span><span class="p">,</span>
+    <span class="n">width</span><span class="p">:</span> <span class="n">Annotated</span><span class="p">[</span><span class="n">um</span><span class="p">,</span> <span class="n">Field</span><span class="p">(</span><span class="n">gt</span><span class="o">=</span><span class="mi">0</span><span class="p">)]</span> <span class="o">=</span> <span class="mf">0.5</span><span class="p">,</span>
+<span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Cell</span><span class="p">:</span>
+    <span class="n">cell</span> <span class="o">=</span> <span class="n">get_or_create_pdk</span><span class="p">(</span><span class="s2">"viewer_example"</span><span class="p">)</span><span class="o">.</span><span class="n">create_cell</span><span class="p">()</span>
+    <span class="n">cell</span><span class="o">.</span><span class="n">shapes</span><span class="p">(</span><span class="n">kdb</span><span class="o">.</span><span class="n">LayerInfo</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="mi">0</span><span class="p">))</span><span class="o">.</span><span class="n">insert</span><span class="p">(</span>
+        <span class="n">kdb</span><span class="o">.</span><span class="n">Box</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="n">to_dbu</span><span class="p">(</span><span class="n">length</span><span class="p">),</span> <span class="n">to_dbu</span><span class="p">(</span><span class="n">width</span><span class="p">))</span>
+    <span class="p">)</span>
+    <span class="k">return</span> <span class="n">cell</span>
+
+
+<span class="n">app</span> <span class="o">=</span> <span class="n">create_app</span><span class="p">(</span><span class="n">pcells</span><span class="o">=</span><span class="p">{</span><span class="s2">"straight"</span><span class="p">:</span> <span class="n">straight</span><span class="p">})</span>
+</code></pre></div>
+<p>Run the example from the repository root with one local Uvicorn worker.</p>
+<div class="highlight"><pre><span></span><code><span class="nv">MASKYARD_DATABASE_URL</span><span class="o">=</span>sqlite:////absolute/path/to/layout.db<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>uv<span class="w"> </span>run<span class="w"> </span>--locked<span class="w"> </span>--extra<span class="w"> </span>web<span class="w"> </span>uvicorn<span class="w"> </span>--app-dir<span class="w"> </span>docs/examples<span class="w"> </span>viewer_pcell:app<span class="w"> </span>--workers<span class="w"> </span><span class="m">1</span>
+</code></pre></div>
+<p>Open <a href="http://127.0.0.1:8000/">http://127.0.0.1:8000/</a>, select <strong>Build PCell</strong> in the navigation bar, choose <code>straight</code>, and submit the form. The viewer opens the saved cell when the build finishes. Submitting equivalent parameters reuses the same cell.</p>
+<p>Annotate keyword-capable parameters with <code>int</code>, <code>float</code>, <code>str</code>, or <code>bool</code>. The form uses Python defaults and reads units from <code>Annotated</code> metadata, including <code>um</code>, <code>dbu</code>, <code>deg</code>, and <code>rad</code> from <code>maskyard.typing</code>. Use Pydantic <code>Field</code> for optional labels, descriptions, and validation constraints. Retrieve ORM objects inside the PCell function so they belong to the build session. Both ordinary PCells and <code>use_writer=True</code> PCells are supported. With the writer, create the cell with <code>persist=False</code>.</p>
+<p>Builds run one at a time. The viewer keeps a limited history of recent jobs in memory, and restarting Uvicorn clears that history. Saved cells remain in the configured database.</p>
+<p>You can also register PCells decorated with <code>@pdk.pcell(ray=True)</code>. Install the <code>web</code> and <code>ray</code> extras, and make sure the Ray workers and viewer can access the same database. With <code>uv run</code>, use <code>--extra web --extra ray</code>. The viewer calls <code>ray.init()</code> on startup when you register a Ray PCell and Ray is uninitialized. To connect to an existing cluster, set <code>RAY_ADDRESS</code>. A <code>ray://</code> address also requires <code>ray[client]</code>. On shutdown, the viewer finishes accepted builds before closing any Ray connection it opened.</p>
 
 
 

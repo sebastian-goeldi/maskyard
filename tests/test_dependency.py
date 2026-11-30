@@ -11,7 +11,12 @@ from sqlmodel import Session, col, select
 
 from maskyard import Cell, Instance, Pdk
 from maskyard.engine import get_context_session, session_context
-from maskyard.models.cell import CellInfo, CellParameters, create_cell
+from maskyard.models.cell import (
+    CellInfo,
+    CellParameters,
+    CellParameterUnits,
+    create_cell,
+)
 from maskyard.models.dependency import Dependency, find_and_clean_changed_dependencies
 from maskyard.models.geometry import Geometry
 from maskyard.models.instance import InstanceInfo
@@ -99,6 +104,9 @@ def test_changed_dependency_evicts_generated_cells_and_ancestors(
                 assert session.exec(select(col(Geometry.id))).all() == [unrelated_id]
                 assert session.exec(select(col(CellInfo.id))).all() == [unrelated_id]
                 assert session.exec(select(col(CellParameters.id))).all() == [
+                    unrelated_id
+                ]
+                assert session.exec(select(col(CellParameterUnits.id))).all() == [
                     unrelated_id
                 ]
                 assert session.exec(select(col(Instance.id))).all() == []

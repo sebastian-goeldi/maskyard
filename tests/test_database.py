@@ -144,6 +144,24 @@ def test_cache_without_version_column_is_purged(test_engine: Engine) -> None:
         assert config.schema_version == CURRENT_SCHEMA_VERSION
 
 
+def test_cache_before_parameter_units_is_rebuilt(test_engine: Engine) -> None:
+    database.create_db_and_tables()
+    with Session(test_engine) as session:
+        session.add(oas.Cell(name="old"))
+        session.commit()
+    with test_engine.begin() as connection:
+        connection.exec_driver_sql("DROP TABLE cellparameterunits")
+        connection.exec_driver_sql("UPDATE databaseconfig SET schema_version = 2")
+
+    test_engine.dispose()
+    with pytest.warns(RuntimeWarning, match="purging the cache"):
+        database.create_db_and_tables()
+
+    assert inspect(test_engine).has_table("cellparameterunits")
+    with Session(test_engine) as session:
+        assert session.exec(select(oas.Cell)).all() == []
+
+
 def test_matching_cache_keeps_existing_cells(test_engine: Engine) -> None:
     database.create_db_and_tables()
     with Session(test_engine) as session:

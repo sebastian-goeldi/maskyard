@@ -18,6 +18,7 @@ from typing import (
 )
 from uuid import uuid4
 
+from annotated_types import Unit
 from pydantic import BaseModel, ConfigDict, create_model
 from pydantic.fields import FieldInfo
 
@@ -103,7 +104,12 @@ class PCellForm:
                     kind=scalar.__name__,
                     label=field.title or parameter.name.replace("_", " ").title(),
                     unit=next(
-                        (item for item in field.metadata if isinstance(item, str)), None
+                        (
+                            item.unit if isinstance(item, Unit) else item
+                            for item in field.metadata
+                            if isinstance(item, (str, Unit))
+                        ),
+                        None,
                     ),
                     description=field.description,
                     required=field.is_required(),

@@ -52,6 +52,9 @@ class Cell(SQLModel, Transformable, table=True):
     parameters: CellParameters = Relationship(
         back_populates="cell", cascade_delete=True
     )
+    parameter_units: CellParameterUnits = Relationship(
+        back_populates="cell", cascade_delete=True
+    )
 
     pcell_id: int | None = Field(
         default=None, foreign_key="pcell.id", ondelete="CASCADE"
@@ -637,6 +640,20 @@ class CellParameters(SQLModel, table=True):
         self.data[name] = value
 
 
+class CellParameterUnits(SQLModel, table=True):
+    id: int | None = Field(foreign_key="cell.id", primary_key=True, ondelete="CASCADE")
+    cell: Cell = Relationship(back_populates="parameter_units")
+    data: dict[str, str] = Field(default_factory=dict, sa_type=JSON)
+
+    def __getitem__(self, name: str) -> str:
+        """Return the unit label stored under a parameter name."""
+        return self.data[name]
+
+    def __setitem__(self, name: str, value: str) -> None:
+        """Store a unit label under a parameter name."""
+        self.data[name] = value
+
+
 def ancestor_cells(session: Session, cell: Cell) -> list[Cell]:
     """Return each persisted cell that directly or indirectly instantiates `cell`."""
     cell_id = cell.id
@@ -682,7 +699,7 @@ def descendant_cells(session: Session, cell: Cell) -> list[Cell]:
 def create_cell(
     name: str | None = None, pdk: Pdk | None = None, *, persist: bool = True
 ) -> Cell:
-    """Create an empty cell with geometry, metadata, and settings.
+    """Create an empty cell with geometry, instances, and metadata.
 
     Args:
         name: Explicit cell name, or None to consume the active PCell's automatic name.
@@ -707,6 +724,7 @@ def create_cell(
     cell = Cell(name=name, pdk=pdk)
     cell.info = CellInfo(id=None)
     cell.parameters = CellParameters(id=None)
+    cell.parameter_units = CellParameterUnits(id=None)
     cell.geometry = Geometry(id=None)
     if persist:
         get_session().add(cell)

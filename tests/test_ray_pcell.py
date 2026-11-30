@@ -1,8 +1,10 @@
 """Ray PCells return cached IDs from a shared SQLite database."""
 
 from pathlib import Path
+from typing import Annotated
 
 import pytest
+from annotated_types import Unit
 from sqlalchemy.engine import Engine
 from sqlmodel import Session
 
@@ -15,7 +17,7 @@ ray = pytest.importorskip("ray")
 def test_ray_pcell_caches_refs_and_persists_cells(
     test_engine: Engine, tmp_path: Path
 ) -> None:
-    def leaf(width: int, counter_path: str) -> mask.Cell:
+    def leaf(width: Annotated[int, Unit("dbu")], counter_path: str) -> mask.Cell:
         """Record a worker invocation and create geometry for the requested width."""
         with Path(counter_path).open("a") as counter:
             counter.write(f"{width}\n")
@@ -47,6 +49,7 @@ def test_ray_pcell_caches_refs_and_persists_cells(
             saved = session.get(mask.Cell, first_id)
             assert saved is not None
             assert saved.name == "leaf_10"
+            assert saved.parameter_units.data == {"width": "dbu", "counter_path": "str"}
             path = tmp_path / "leaf.gds"
             saved.write(path)
             assert path.is_file()

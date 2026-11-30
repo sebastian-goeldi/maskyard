@@ -16,7 +16,7 @@ from sqlmodel import Session
 
 from . import engine as database
 from . import kdb
-from .models.cell import Cell, CellInfo, CellParameters
+from .models.cell import Cell, CellInfo, CellParameters, CellParameterUnits
 from .models.geometry import Geometry, Layout
 from .models.instance import Instance
 from .models.port import CellPort
@@ -64,6 +64,7 @@ class CellWrite:
     ports: tuple[PortWrite, ...] = ()
     pcell_id: int | None = None
     hashkey: bytes | None = None
+    parameter_units: dict[str, str] = field(default_factory=dict)
 
     @classmethod
     def from_cell(cls, cell: Cell) -> Self:
@@ -140,6 +141,11 @@ class CellWrite:
             ports=tuple(ports),
             pcell_id=cell.pcell_id,
             hashkey=cell.hashkey,
+            parameter_units=(
+                cell.parameter_units.data.copy()
+                if cell.parameter_units is not None
+                else {}
+            ),
         )
         seen[identity] = result
         visiting.remove(identity)
@@ -291,6 +297,9 @@ class CellWriter:
         cell.geometry = Geometry(id=None, layout=layout)
         cell.info = CellInfo(id=None, data=deepcopy(data.info))
         cell.parameters = CellParameters(id=None, data=deepcopy(data.settings))
+        cell.parameter_units = CellParameterUnits(
+            id=None, data=data.parameter_units.copy()
+        )
         for spec in data.ports:
             transformation = PortTrans().process_result_value(
                 spec.transformation, session.get_bind().dialect

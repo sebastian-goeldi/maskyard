@@ -1,8 +1,11 @@
 """Minimal PCell decorator behavior."""
 
 from inspect import signature
+from typing import Annotated, cast
 
 import pytest
+from annotated_types import Unit
+from pydantic import Field
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import object_session
 from sqlmodel import Session, select
@@ -11,6 +14,7 @@ import maskyard as oas
 import maskyard.engine as database
 from maskyard.models.cell import automatic_cell_name
 from maskyard.serialization import CellNameError
+from maskyard.typing import dbu
 
 
 def test_pcell_preserves_signature_and_commits_cell(
@@ -188,11 +192,22 @@ def test_pcell_preserves_positional_only_and_original_list(
 def test_pcell_persists_json_settings(test_engine: Engine, use_writer: bool) -> None:
     pdk = oas.get_or_create_pdk("settings")
     layer = oas.kdb.LayerInfo(1, 0)
+    label_constraint = Field(min_length=2)
 
     @pdk.pcell(use_writer=use_writer, drop_params=("layer",))
-    def component(widths: dict[str, list[float]], layer: oas.kdb.LayerInfo) -> oas.Cell:
+    def component(
+        widths: dict[str, list[float]],
+        layer: oas.kdb.LayerInfo,
+        *,
+        length: Annotated[float, Unit("um")] = 1.0,
+        height: dbu = 1,
+        scale: float = 1.0,
+        label: Annotated[str, label_constraint] = "core",
+        marker=False,  # noqa: ANN001
+    ) -> oas.Cell:
         cell = pdk.create_cell(persist=not use_writer)
-        cell.shapes(layer).insert(oas.kdb.Box(0, 0, round(widths["core"][0]), 1))
+        width = round(widths[label][0] * length * scale)
+        cell.shapes(layer).insert(oas.kdb.Box(0, 0, width, height + int(marker)))
         cell.info["labels"] = {"core": ["strip", None]}
         return cell
 
@@ -210,7 +225,25 @@ def test_pcell_persists_json_settings(test_engine: Engine, use_writer: bool) -> 
         assert isinstance(widths["core"], list)
         assert isinstance(widths["core"][0], float)
         assert saved.parameters["layer"] == f"!#LayerInfo {layer}"
+        assert saved.parameter_units.data == {
+            "widths": "dict[str, list[float]]",
+            "layer": "klayout.dbcore.LayerInfo",
+            "length": "um",
+            "height": "dbu",
+            "scale": "float",
+            "label": str(label_constraint),
+        }
         assert saved.bbox().width() == 3
+
+
+def test_pcell_rejects_a_unit_with_a_non_string_payload(test_engine: Engine) -> None:
+    pdk = oas.Pdk(name="units")
+
+    def component(length: Annotated[float, Unit(cast("str", 10))]) -> oas.Cell:
+        return pdk.create_cell()
+
+    with pytest.raises(TypeError, match=r"component.*length.*string Unit"):
+        pdk.pcell(component)
 
 
 def test_nested_pcell_restores_outer_automatic_name(test_engine: Engine) -> None:

@@ -13,14 +13,18 @@ from threading import RLock
 from types import FunctionType, UnionType
 from typing import (
     TYPE_CHECKING,
+    Annotated,
     Literal,
     TypeAliasType,
     TypedDict,
     Unpack,
+    get_args,
+    get_origin,
     get_type_hints,
     overload,
 )
 
+from annotated_types import Unit
 from cachetools.keys import hashkey
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
@@ -59,6 +63,40 @@ class _PCellOptions(TypedDict, total=False):
     type_serializers: _TypeSerializers
     type_hints_serializer: _SerializerMap | None
     use_writer: bool
+
+
+def _parameter_units(
+    function: Callable[..., Cell], signature: inspect.Signature
+) -> dict[str, str]:
+    """Read unit labels and type names for the PCell's callable parameters."""
+    source = inspect.unwrap(function)
+    if isinstance(source, functools.partial):
+        source = inspect.unwrap(source.func)
+    try:
+        hints = get_type_hints(source, include_extras=True)
+    except (NameError, TypeError):
+        hints = {}
+
+    units: dict[str, str] = {}
+    for name, parameter in signature.parameters.items():
+        annotation = hints.get(name, parameter.annotation)
+        if annotation is inspect.Parameter.empty:
+            continue
+        if get_origin(annotation) is Annotated:
+            unit = get_args(annotation)[1]
+            if isinstance(unit, Unit):
+                if not isinstance(unit.unit, str):
+                    raise TypeError(
+                        f"PCell {get_function_name(function)!r} parameter {name!r} "
+                        "requires a string Unit payload"
+                    )
+                unit = unit.unit
+            units[name] = unit if isinstance(unit, str) else str(unit)
+        else:
+            units[name] = inspect.formatannotation(
+                annotation, quote_annotation_strings=False
+            )
+    return units
 
 
 def _run_remote_pcell(
@@ -288,6 +326,7 @@ class Pdk(SQLModel, table=True):
         ) -> Callable[P, Cell] | RemotePCell[P]:
             """Register the PCell and build its synchronous wrapper or remote handle."""
             sig = inspect.signature(pcell_function)
+            parameter_units = _parameter_units(pcell_function, sig)
             file = _get_path(pcell_function)
             session = get_session()
             name = get_function_name(pcell_function)
@@ -421,11 +460,13 @@ class Pdk(SQLModel, table=True):
                         cell.pcell_id = pcell_id
                         cell.hashkey = key_bytes
                         cell_info = cell.info
-                        cell_settings = cell.parameters
-                        cell_settings.data = {
+                        cell_parameters = cell.parameters
+                        cell_parameter_units = cell.parameter_units
+                        cell_parameters.data = {
                             name: serialize_setting(value)
                             for name, value in params.items()
                         }
+                        cell_parameter_units.data = parameter_units.copy()
                         if use_writer:
                             cell_id = submit_cell(cell, flush=True).result()
                             saved = session.get(Cell, cell_id)
@@ -439,7 +480,6 @@ class Pdk(SQLModel, table=True):
                         cell_session.add(cell)
                         cell_info.data = {**cell_info.data}
                         cell_session.add(cell_info)
-                        cell_session.add(cell_settings)
                         cell_session.commit()
                         if cell.id is not None:
                             cache[cache_key] = cell.id

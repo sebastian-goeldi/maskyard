@@ -11,12 +11,13 @@ from types import SimpleNamespace
 from typing import Annotated, cast
 
 import pytest
+from annotated_types import Unit
 from pydantic import Field
 from sqlalchemy.engine import Engine
 
 from maskyard import Cell, Pdk, get_or_create_pdk, kdb
 from maskyard.engine import get_session
-from maskyard.typing import dbu, um
+from maskyard.typing import dbu
 from maskyard.writer import shutdown_writer
 
 pytest.importorskip("fastapi")
@@ -54,7 +55,7 @@ def test_build_opens_saved_variant_and_validates_parameters(
 
     @pdk.pcell(use_writer=use_writer)
     def straight(
-        length: Annotated[um, Field(gt=0, title="Core length")] = 10.0,
+        length: Annotated[float, Unit("um"), Field(gt=0, title="Core length")] = 10.0,
         *,
         width: Annotated[dbu, Field(ge=1)],
         label: Annotated[str, Field(min_length=2)] = "strip",

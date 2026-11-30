@@ -447,6 +447,7 @@ name = "maskyard"
 version = "0.0.2"
 source = { editable = "." }
 dependencies = [
+    { name = "annotated-types" },
     { name = "cachetools" },
     { name = "klayout" },
     { name = "numpy" },
@@ -482,6 +483,7 @@ docs = [
 
 [package.metadata]
 requires-dist = [
+    { name = "annotated-types", specifier = ">=0.8.0" },
     { name = "cachetools", specifier = ">=8.0.0" },
     { name = "fastapi", marker = "extra == 'web'", specifier = ">=0.165.0" },
     { name = "jinja2", marker = "extra == 'web'", specifier = ">=3.1.6" },

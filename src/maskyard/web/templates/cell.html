@@ -1,10 +1,9 @@
-<!doctype html>
-<html lang="en">
-  <head>
-    <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>{{ cell.name }} · Maskyard</title>
-    <link rel="stylesheet" href="{{ url_for('static', path='/bootstrap.min.css') }}">
+{% extends 'base.html' %}
+{% set active_page = 'cell' %}
+
+{% block title %}{{ cell.name }} · Maskyard{% endblock %}
+
+{% block head %}
     <style>
       #cell-graph { height: min(70vh, 800px); min-height: 420px; background: var(--bs-tertiary-bg); }
       .graph-swatch { display: inline-block; width: 1.25rem; height: .9rem; border-radius: .2rem; vertical-align: middle; }
@@ -14,8 +13,8 @@
       .json-tree .json-value { white-space: pre-wrap; overflow-wrap: anywhere; }
       .json-tree .json-leaf { padding: .2rem 0; }
     </style>
-  </head>
-  <body>
+{% endblock %}
+
     {% macro json_node(label, value) %}
       {% if value is mapping and value %}
       <details>
@@ -36,20 +35,13 @@
       {% endif %}
     {% endmacro %}
 
-    <nav class="navbar bg-body-tertiary">
-      <div class="container">
-        <a class="navbar-brand" href="/">Maskyard</a>
-        <a class="nav-link" href="/">Cells</a>
-      </div>
-    </nav>
-
-    <main class="container py-5">
+{% block content %}
       <h1 class="h3">{{ cell.name }} <small class="text-body-secondary">#{{ cell.id }}</small></h1>
       <p class="text-body-secondary">Instance dependencies: parent cells point to the cells they contain. Select a cell to view its graph.{% if graph_limited %} This large graph shows direct connections only.{% endif %}</p>
 
       <div class="d-flex flex-wrap gap-3 small mb-3" aria-label="Graph colors">
         <span><span class="graph-swatch" style="background: linear-gradient(90deg, #b02a37, #6a1420)"></span> Ancestors</span>
-        <span><span class="graph-swatch" style="background: #343a40; border: 2px solid #ffc107"></span> Selected cell</span>
+        <span><span class="graph-swatch" style="background: #15171c; border: 2px solid #ff7a2e"></span> Selected cell</span>
         <span><span class="graph-swatch" style="background: linear-gradient(90deg, #3166c4, #071f4d)"></span> Descendants</span>
       </div>
 
@@ -127,10 +119,10 @@
         </table>
       </div>
       {% endif %}
-    </main>
+{% endblock %}
 
+{% block scripts %}
     <script id="graph-data" type="application/json">{{ graph | tojson }}</script>
     <script src="{{ url_for('static', path='/cytoscape.min.js') }}"></script>
     <script src="{{ url_for('static', path='/cell_graph.js') }}"></script>
-  </body>
-</html>
+{% endblock %}

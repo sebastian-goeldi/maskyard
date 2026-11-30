@@ -1,13 +1,18 @@
 """FastAPI entry point for the Maskyard web interface."""
 
+from collections.abc import AsyncGenerator, Mapping
+from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
+from queue import Full
 from typing import TypedDict
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import APIRouter, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from pydantic import ValidationError
 from sqlmodel import col, select
+from starlette.concurrency import run_in_threadpool
 from starlette.middleware.gzip import GZipMiddleware
 
 from ..config import settings
@@ -15,6 +20,8 @@ from ..engine import session_context
 from ..models.cell import Cell, CellInfo, CellParameters
 from ..models.instance import Instance
 from ..models.pcell import PCell
+from ..models.pdk import RemotePCell
+from .builds import BuildQueue, BuildStatus, PCellBuilder, PCellForm
 from .layer_styles import load_layer_styles
 from .layout import Placement
 from .render_cache import (
@@ -45,17 +52,11 @@ class _ManifestCell(TypedDict):
 
 _WEB_DIR = Path(__file__).resolve().parent
 
-app = FastAPI(title="Maskyard")
-app.add_middleware(GZipMiddleware, minimum_size=1024)
-app.mount(
-    "/static",
-    StaticFiles(directory=str(_WEB_DIR / "static")),
-    name="static",
-)
+_viewer = APIRouter()
 _templates = Jinja2Templates(directory=str(_WEB_DIR / "templates"))
 
 
-@app.get("/", response_class=HTMLResponse)
+@_viewer.get("/", response_class=HTMLResponse)
 def index(request: Request) -> HTMLResponse:
     """Render the cell catalog grouped by PCell.
 
@@ -85,11 +86,26 @@ def index(request: Request) -> HTMLResponse:
         grouped[pcell_id][1].append(cell)
 
     return _templates.TemplateResponse(
-        request=request, name="index.html", context={"groups": list(grouped.values())}
+        request=request,
+        name="index.html",
+        context={"groups": list(grouped.values())},
     )
 
 
-@app.get("/cells/{cell_id}", response_class=HTMLResponse, name="cell_page")
+@_viewer.get("/build", response_class=HTMLResponse)
+def build_page(request: Request) -> HTMLResponse:
+    """Render the parameter form for the configured PCells."""
+    forms = request.app.state.pcell_forms
+    if not forms:
+        raise HTTPException(status_code=404, detail="No PCells configured for building")
+    return _templates.TemplateResponse(
+        request=request,
+        name="build.html",
+        context={"pcell_forms": forms},
+    )
+
+
+@_viewer.get("/cells/{cell_id}", response_class=HTMLResponse, name="cell_page")
 def cell_page(request: Request, cell_id: int) -> HTMLResponse:
     """Render a cell's metadata, settings, and instance graph.
 
@@ -207,7 +223,7 @@ def _render_index() -> CacheIndex:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
-@app.get("/cells/{cell_id}/layout", name="cell_layout_manifest")
+@_viewer.get("/cells/{cell_id}/layout", name="cell_layout_manifest")
 def cell_layout_manifest(cell_id: int) -> dict:
     """Return bounds, placements, styles, and available cached layer metadata.
 
@@ -277,7 +293,7 @@ def cell_layout_manifest(cell_id: int) -> dict:
         }
 
 
-@app.get(
+@_viewer.get(
     "/cells/{cell_id}/layout/geometry", name="cell_layout_geometry", response_model=dict
 )
 def cell_layout_geometry(cell_id: int) -> CellCache:
@@ -298,7 +314,7 @@ def cell_layout_geometry(cell_id: int) -> CellCache:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
-@app.get("/cells/{cell_id}/layout/chunks/{layer_number}/{chunk_number}")
+@_viewer.get("/cells/{cell_id}/layout/chunks/{layer_number}/{chunk_number}")
 def cell_layout_chunk(cell_id: int, layer_number: int, chunk_number: int) -> Response:
     """Serve a compressed geometry chunk from the render cache.
 
@@ -340,3 +356,79 @@ def cell_layout_chunk(cell_id: int, layer_number: int, chunk_number: int) -> Res
         media_type="application/octet-stream",
         headers={"Content-Encoding": "gzip"},
     )
+
+
+def create_app(pcells: Mapping[str, PCellBuilder] | None = None) -> FastAPI:
+    """Create a viewer with local or Ray builders that return saved cells."""
+    forms = {name: PCellForm(name, builder) for name, builder in (pcells or {}).items()}
+    uses_ray = any(isinstance(form.builder, RemotePCell) for form in forms.values())
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncGenerator[dict[str, BuildQueue | None]]:
+        async with AsyncExitStack() as cleanup:
+            if uses_ray:
+                try:
+                    import ray
+                except ModuleNotFoundError as exc:
+                    if exc.name != "ray":
+                        raise
+                    raise RuntimeError(
+                        "Install maskyard[ray] to use Ray PCells in the viewer"
+                    ) from exc
+                if not ray.is_initialized():
+                    # Keep Ray from replacing Uvicorn's SIGTERM handler.
+                    await run_in_threadpool(ray.init)
+                    cleanup.push_async_callback(run_in_threadpool, ray.shutdown)
+            builds = BuildQueue() if forms else None
+            if builds is not None:
+                cleanup.push_async_callback(run_in_threadpool, builds.close)
+            yield {"pcell_builds": builds}
+
+    viewer = FastAPI(title="Maskyard", lifespan=lifespan)
+    viewer.state.pcell_forms = {name: form.parameters for name, form in forms.items()}
+    viewer.add_middleware(GZipMiddleware, minimum_size=1024)
+    viewer.mount("/static", StaticFiles(directory=_WEB_DIR / "static"), name="static")
+    viewer.include_router(_viewer)
+
+    @viewer.post(
+        "/api/pcells/{name}/builds", status_code=202, response_model_exclude_none=True
+    )
+    def build_pcell(
+        request: Request, name: str, parameters: dict[str, object]
+    ) -> BuildStatus:
+        form = forms.get(name)
+        if form is None:
+            raise HTTPException(status_code=404, detail="PCell not found")
+        try:
+            validated = form.validate(parameters)
+        except ValidationError as exc:
+            raise HTTPException(
+                status_code=422,
+                detail=exc.errors(
+                    include_context=False, include_input=False, include_url=False
+                ),
+            ) from exc
+        builds: BuildQueue | None = getattr(request.state, "pcell_builds", None)
+        if builds is None:
+            raise HTTPException(
+                status_code=503, detail="PCell build worker is unavailable"
+            )
+        try:
+            return builds.submit(form.builder, validated)
+        except Full as exc:
+            raise HTTPException(
+                status_code=503, detail="PCell build queue is full"
+            ) from exc
+
+    @viewer.get("/api/builds/{job_id}", response_model_exclude_none=True)
+    def build_status(request: Request, job_id: str) -> BuildStatus:
+        builds: BuildQueue | None = getattr(request.state, "pcell_builds", None)
+        job = builds.get(job_id) if builds is not None else None
+        if job is None:
+            raise HTTPException(status_code=404, detail="Build not found")
+        return job
+
+    return viewer
+
+
+app = create_app()

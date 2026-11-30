@@ -1,0 +1,69 @@
+{% extends 'base.html' %}
+{% set active_page = 'build' %}
+
+{% block title %}Build PCell · Maskyard{% endblock %}
+
+{% block content %}
+  <h1 class="h3 mb-4">Build PCell</h1>
+  <form class="col-md-8 col-lg-6" id="pcell-build-form"
+        data-build-url="{{ url_for('build_pcell', name='__pcell__') }}"
+        data-status-url="{{ url_for('build_status', job_id='__job__') }}"
+        data-cell-url="{{ url_for('cell_page', cell_id='__cell__') }}">
+    <fieldset id="pcell-build-inputs">
+      <div class="mb-3">
+        <label for="pcell-build-select" class="form-label">PCell</label>
+        <select id="pcell-build-select" class="form-select">
+          {% for name in pcell_forms %}
+          <option value="{{ name }}">{{ name }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div id="pcell-build-parameters">
+        {% for params in pcell_forms.values() %}
+        {% set pcell_index = loop.index %}
+        <fieldset{% if not loop.first %} hidden disabled{% endif %}>
+          {% for param in params %}
+          {% set id = 'pcell-parameter-' ~ pcell_index ~ '-' ~ loop.index %}
+          <div class="mb-3">
+            <label class="form-label" for="{{ id }}">{{ param.label }}{% if param.unit %} ({{ param.unit }}){% endif %}</label>
+            {% if param.kind == 'bool' %}
+            <select class="form-select" id="{{ id }}" name="{{ param.name }}"
+                    data-parameter-type="{{ param.kind }}"
+                    {% if param.required %}data-required required{% endif %}
+                    {% if param.description %}aria-describedby="{{ id }}-help"{% endif %}>
+              {% if param.default is none %}
+              <option value="">{{ 'Select a value' if param.required else 'Use default' }}</option>
+              {% endif %}
+              <option value="true"{% if param.default is sameas(true) %} selected{% endif %}>Yes</option>
+              <option value="false"{% if param.default is sameas(false) %} selected{% endif %}>No</option>
+            </select>
+            {% else %}
+            <input class="form-control" id="{{ id }}" name="{{ param.name }}"
+                   data-parameter-type="{{ param.kind }}"
+                   {% if param.kind == 'str' %}type="text"{% else %}
+                   type="number" step="{{ '1' if param.kind == 'int' else 'any' }}"
+                   {% if param.required %}required{% endif %}
+                   {% endif %}
+                   {% if param.required %}data-required{% endif %}
+                   {% if param.default is not none %}value="{{ param.default }}"{% endif %}
+                   {% if param.description %}aria-describedby="{{ id }}-help"{% endif %}>
+            {% endif %}
+            {% if param.description %}
+            <div id="{{ id }}-help" class="form-text">{{ param.description }}</div>
+            {% endif %}
+          </div>
+          {% endfor %}
+        </fieldset>
+        {% endfor %}
+      </div>
+    </fieldset>
+    <div class="d-flex flex-wrap align-items-center gap-3 mt-2">
+      <button type="submit" class="btn btn-primary">Build</button>
+      <p id="pcell-build-status" class="mb-0" role="status"></p>
+    </div>
+  </form>
+{% endblock %}
+
+{% block scripts %}
+  <script defer src="{{ url_for('static', path='/pcell_build.js') }}"></script>
+{% endblock %}

@@ -1,7 +1,7 @@
 """Minimal PCell decorator behavior."""
 
 from inspect import signature
-from typing import TYPE_CHECKING, Annotated, cast
+from typing import Annotated, cast
 
 import pytest
 from annotated_types import Unit
@@ -15,9 +15,6 @@ import maskyard.engine as database
 from maskyard.models.cell import automatic_cell_name
 from maskyard.serialization import CellNameError
 from maskyard.typing import dbu
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
 
 
 def test_pcell_preserves_signature_and_commits_cell(
@@ -271,32 +268,33 @@ def test_pdk_resolves_layers_with_its_own_map() -> None:
 def test_pcell_normalizes_equivalent_layer_arguments(test_engine: Engine) -> None:
     pdk = oas.Pdk(name="layers", layers={"WG_CORE": (1, 0), "WG_PIN": (1, 1)})
     seen: list[tuple[int, int, str]] = []
-    default_layer = pdk.layer("WG_CORE")
 
-    def straight(layer: oas.kdb.LayerInfo = default_layer) -> oas.Cell:
-        seen.append((layer.layer, layer.datatype, layer.name))
+    def straight(layer: oas.LayerSpec = "WG_CORE") -> oas.Cell:
+        resolved = pdk.layer(layer)
+        seen.append((resolved.layer, resolved.datatype, resolved.name))
         cell = pdk.create_cell()
-        cell.shapes(layer).insert(oas.kdb.Box(0, 0, 10, 10))
+        cell.shapes(resolved).insert(oas.kdb.Box(0, 0, 10, 10))
         return cell
 
-    component = cast("Callable[..., oas.Cell]", pdk.pcell(straight))
+    component = pdk.pcell(straight)
     with database.session_context():
         first_id = component("WG_CORE").id
         assert first_id is not None
     # A fresh wrapper and session also reuse the persisted cache entry.
-    component = cast("Callable[..., oas.Cell]", pdk.pcell(straight))
+    component = pdk.pcell(straight)
     with database.session_context():
         for layer in (
             (1, 0),
-            pdk.layer("WG_CORE"),
-            oas.kdb.LayerInfo(1, 0),
+            oas.kdb.LayerInfo(1, 0, "WG_CORE"),
             oas.kdb.LayerInfo(1, 0, "OTHER"),
         ):
             assert component(layer=layer).id == first_id
         saved = component()
         assert saved.id == first_id
         assert saved.name == "straight_LWG_CORE"
-        assert saved.parameters["layer"] == f"!#LayerInfo {pdk.layer('WG_CORE')}"
+        assert saved.parameters["layer"] == "WG_CORE"
+        with pytest.raises(LookupError, match="MISSING"):
+            component(layer="MISSING")
         assert component(layer="WG_PIN").id != first_id
     assert seen == [(1, 0, "WG_CORE"), (1, 1, "WG_PIN")]
 

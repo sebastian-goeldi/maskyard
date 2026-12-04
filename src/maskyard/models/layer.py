@@ -8,7 +8,7 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
 
 type LayerPair = tuple[int, int]
-type LayerInput = str | LayerPair | kdb.LayerInfo
+type LayerSpec = str | LayerPair | kdb.LayerInfo
 
 
 def _validate_layer_pair(pair: object) -> LayerPair:
@@ -39,7 +39,7 @@ class _LayerMap:
             self.by_name[name] = pair
             self.by_pair[pair] = name
 
-    def resolve(self, value: LayerInput) -> kdb.LayerInfo:
+    def key(self, value: LayerSpec) -> LayerPair:
         if isinstance(value, kdb.LayerInfo):
             value = (
                 value.name
@@ -48,11 +48,13 @@ class _LayerMap:
             )
         if isinstance(value, str):
             try:
-                pair = self.by_name[value]
+                return self.by_name[value]
             except KeyError as exc:
                 raise LookupError(f"Unknown PDK layer {value!r}") from exc
-        else:
-            pair = _validate_layer_pair(value)
+        return _validate_layer_pair(value)
+
+    def resolve(self, value: LayerSpec) -> kdb.LayerInfo:
+        pair = self.key(value)
         name = self.by_pair.get(pair)
         if name is None:
             return kdb.LayerInfo(*pair)

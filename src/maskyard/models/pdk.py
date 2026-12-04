@@ -19,7 +19,6 @@ from typing import (
     TypeAliasType,
     TypedDict,
     Unpack,
-    cast,
     get_args,
     get_origin,
     get_type_hints,
@@ -49,7 +48,7 @@ from .cell import Cell, automatic_cell_name
 from .cell import create_cell as _create_cell
 from .cross_section import SymmetricCrossSection
 from .dependency import Dependency
-from .layer import LayerInput, LayerPair, _LayerMap
+from .layer import LayerPair, LayerSpec, _LayerMap
 from .pcell import PCell
 
 if TYPE_CHECKING:
@@ -112,7 +111,6 @@ def _parameter_units(
 def _run_remote_pcell(
     pcell_function: Callable[..., Cell],
     pdk_name: str,
-    layers: dict[str, LayerPair],
     database_url: str,
     args: tuple[object, ...],
     kwargs: Mapping[str, object],
@@ -131,7 +129,7 @@ def _run_remote_pcell(
         database.engine = create_engine(database_url)
         database._initialized.clear()
         database._register_engine(database.engine)
-    pdk = Pdk(name=pdk_name, layers=layers)
+    pdk = get_or_create_pdk(pdk_name)
     cell = pdk.pcell(
         drop_params=drop_params,
         type_serializers=type_serializers,
@@ -142,17 +140,6 @@ def _run_remote_pcell(
     return cell.id
 
 
-def _normalize_layers(
-    bound: inspect.BoundArguments, layer_parameters: Sequence[str], layers: _LayerMap
-) -> dict[str, LayerPair]:
-    pairs: dict[str, LayerPair] = {}
-    for name in layer_parameters:
-        value = layers.resolve(cast("LayerInput", bound.arguments[name]))
-        bound.arguments[name] = value
-        pairs[name] = (value.layer, value.datatype)
-    return pairs
-
-
 class RemotePCell[**PCellParams]:
     """Submit a typed PCell function and cache equivalent Ray references."""
 
@@ -160,8 +147,6 @@ class RemotePCell[**PCellParams]:
         self,
         pcell_function: Callable[PCellParams, Cell],
         pdk_name: str,
-        layers: _LayerMap,
-        layer_parameters: tuple[str, ...],
         database_url: str,
         signature: inspect.Signature,
         make_key: Callable[..., tuple[Hashable, ...]],
@@ -172,8 +157,6 @@ class RemotePCell[**PCellParams]:
         """Store the PCell function and database settings for remote submissions."""
         self.__wrapped__ = pcell_function
         self._pdk_name = pdk_name
-        self._layers = layers
-        self._layer_parameters = layer_parameters
         self._database_url = database_url
         self._signature = signature
         self._make_key = make_key
@@ -206,7 +189,6 @@ class RemotePCell[**PCellParams]:
 
         bound = self._signature.bind(*args, **kwargs)
         bound.apply_defaults()
-        pairs = _normalize_layers(bound, self._layer_parameters, self._layers)
         params = {
             name: to_hashable(value) if isinstance(value, _TO_HASHABLE) else value
             for name, value in bound.arguments.items()
@@ -224,15 +206,16 @@ class RemotePCell[**PCellParams]:
                     del self._cache[key]
                 else:
                     return ref
-            # Send numeric pairs so the worker can resolve layers from its PDK map.
-            bound.arguments.update(pairs)
+            # KLayout's LayerInfo needs a serializer to cross a Ray process boundary.
+            ray.util.register_serializer(
+                kdb.LayerInfo, serializer=str, deserializer=kdb.LayerInfo.from_string
+            )
             ref = ray.remote(_run_remote_pcell).remote(
                 self.__wrapped__,
                 self._pdk_name,
-                self._layers.by_name,
                 self._database_url,
-                bound.args if pairs else args,
-                bound.kwargs if pairs else kwargs,
+                args,
+                kwargs,
                 self._drop_params,
                 self._type_serializers,
                 self._type_hints_serializer,
@@ -271,6 +254,7 @@ class Pdk(SQLModel, table=True):
     cells: list[Cell] = Relationship(
         sa_relationship=relationship("Cell", back_populates="pdk")
     )
+
     _layers: _LayerMap | None = PrivateAttr(default=None)
 
     def __init__(
@@ -286,7 +270,7 @@ class Pdk(SQLModel, table=True):
             return _LayerMap()
         return self._layers or _LayerMap()
 
-    def layer(self, value: LayerInput) -> kdb.LayerInfo:
+    def layer(self, value: LayerSpec) -> kdb.LayerInfo:
         """Resolve a PDK layer name, a numeric pair, or KLayout layer information."""
         return self._layer_map.resolve(value)
 
@@ -347,8 +331,7 @@ class Pdk(SQLModel, table=True):
         """Register a PCell function and reuse cells for matching inputs.
 
         PCell source changes invalidate the corresponding dependency registration.
-        Parameters annotated with ``kdb.LayerInfo`` accept PDK names, numeric pairs,
-        and KLayout layer information. Equivalent layers share a numeric cache key.
+        Parameters annotated with ``LayerSpec`` are keyed by their resolved layer pair.
 
         Args:
             function: PCell function to decorate directly. Omit it to configure a
@@ -431,22 +414,17 @@ class Pdk(SQLModel, table=True):
                 ).one()
 
             hints = _parameter_hints(pcell_function)
-            layer_parameters = tuple(
-                name
-                for name, param in sig.parameters.items()
-                if hints.get(name) is kdb.LayerInfo
-                and param.kind not in (param.VAR_POSITIONAL, param.VAR_KEYWORD)
+            serializers = (
+                {SymmetricCrossSection: kcl_cross_section_serializer()}
+                if type_hints_serializer is None
+                else dict(type_hints_serializer)
             )
-            layers = self._layer_map
-            serializers: _SerializerMap | None = type_hints_serializer
-            if serializers is None:
-                serializers = {SymmetricCrossSection: kcl_cross_section_serializer()}
+            serializers.setdefault(LayerSpec, self._layer_map.key)
             make_key = get_keys_function(
                 hints=hints,
                 drop_args=drop_params,
                 serialize_types=type_serializers,
                 serialize_hints=serializers,
-                layer_parameters=layer_parameters,
             )
             if ray:
                 if use_writer:
@@ -456,14 +434,12 @@ class Pdk(SQLModel, table=True):
                 return RemotePCell(
                     pcell_function,
                     self.name,
-                    layers,
-                    layer_parameters,
                     str(session.get_bind().engine.url),
                     sig,
                     make_key,
                     tuple(drop_params),
                     tuple(type_serializers),
-                    type_hints_serializer,
+                    serializers,
                 )
             cache: dict[tuple[object, Hashable], int] = {}
             lock = RLock()
@@ -473,7 +449,6 @@ class Pdk(SQLModel, table=True):
                 """Reuse a matching cell or build and commit a new one."""
                 bound = sig.bind(*args, **kwargs)
                 bound.apply_defaults()
-                pairs = _normalize_layers(bound, layer_parameters, layers)
                 params = dict(bound.arguments)
                 key_params = {
                     key: (
@@ -514,11 +489,7 @@ class Pdk(SQLModel, table=True):
                                 return saved
 
                         with automatic_cell_name.set(name):
-                            cell = (
-                                pcell_function(*bound.args, **bound.kwargs)
-                                if pairs
-                                else pcell_function(*args, **kwargs)
-                            )
+                            cell = pcell_function(*args, **kwargs)
                         cell.pcell_id = pcell_id
                         cell.hashkey = key_bytes
                         cell_info = cell.info
@@ -594,7 +565,6 @@ def get_keys_function(
     drop_args: Sequence[str],
     serialize_types: _TypeSerializers,
     serialize_hints: _SerializerMap,
-    layer_parameters: Sequence[str] = (),
 ) -> Callable[..., tuple[Hashable, ...]]:
     """Build a function that normalizes arguments into a PCell cache key.
 
@@ -604,7 +574,6 @@ def get_keys_function(
         serialize_types: Ordered serializers matched against runtime value types.
         serialize_hints: Serializers matched against declared types with priority over
             runtime types.
-        layer_parameters: Layer parameters that use numeric pairs by default.
 
     Returns:
         A callable that produces a key from the normalized arguments.
@@ -625,8 +594,6 @@ def get_keys_function(
                     if isinstance(value, type_):
                         updates[key] = serializer(value)
                         break
-            elif key in layer_parameters and isinstance(value, kdb.LayerInfo):
-                updates[key] = (value.layer, value.datatype)
         kwargs.update(updates)
         return hashkey(*args, **kwargs)
 

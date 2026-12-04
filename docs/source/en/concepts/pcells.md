@@ -10,4 +10,4 @@ PCell calls run synchronously by default. See [batched writes](../how-to/batched
 
 Define named layers on the Python PDK with `Pdk(name="demo", layers={"WG_CORE": (1, 0)})`. The map belongs to that PDK definition. `pdk.layer("WG_CORE")` returns a fresh `kdb.LayerInfo` for use with `cell.shapes()`.
 
-For a parameter annotated with `kdb.LayerInfo`, a PCell accepts a PDK name, a `(layer, datatype)` pair, or a `kdb.LayerInfo`. For example, `straight(layer="WG_CORE")`, `straight(layer=(1, 0))`, and `straight(layer=pdk.layer("WG_CORE"))` share a cached cell when the other arguments match. The builder receives the resolved `kdb.LayerInfo`. An unregistered numeric pair is usable as an unnamed layer.
+Annotate layer arguments with `LayerSpec` from `maskyard`. Calls with `straight(layer="WG_CORE")`, `straight(layer=(1, 0))`, and `straight(layer=kdb.LayerInfo(1, 0, "WG_CORE"))` share a cached cell when the other arguments match. In the builder, use `cell.shapes(pdk.layer(layer))` to resolve the argument for drawing. The generated name and saved arguments reflect the input that first built the cell.

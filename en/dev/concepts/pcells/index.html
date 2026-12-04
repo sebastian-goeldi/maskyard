@@ -495,6 +495,23 @@
         
       
       
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  PDKs and PCells
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
       <a href="././" class="md-nav__link md-nav__link--active">
         
   
@@ -510,6 +527,37 @@
   
 
       </a>
+      
+        
+
+
+<nav class="md-nav md-nav--secondary" aria-label="On this page">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      On this page
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#layer-arguments" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Layer arguments
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
       
     </li>
   
@@ -810,6 +858,11 @@
                       
                     
                     
+                      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+                      <div class="md-sidebar-button__wrapper">
+                        <label class="md-sidebar-button" for="__toc"></label>
+                      </div>
+                    
                   
                   <div class="md-sidebar__inner">
                     
@@ -821,6 +874,25 @@
   
     
   
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      On this page
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#layer-arguments" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Layer arguments
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
   
 </nav>
                   </div>
@@ -841,6 +913,9 @@
 <p>Use <code>get_or_create_pdk(name)</code> to obtain a named process design kit (PDK) and <code>pdk.pcell()</code> to register a Python function as a parametric cell (PCell). The function takes layout parameters and returns a <code>Cell</code>. Call <code>pdk.create_cell()</code> inside the function to use its automatically assigned name.</p>
 <p>Each PCell has a persistent identity. Equivalent normalized arguments can reuse a saved cell across sessions. On the same host, generation locks coordinate identical calls across processes. A database uniqueness constraint prevents duplicate keyed rows, including when processes on different hosts compute the same result.</p>
 <p>PCell calls run synchronously by default. See <a href="../../how-to/batched-writes/">batched writes</a> for writer-backed persistence and <a href="../../how-to/ray/">Ray</a> for remote tasks.</p>
+<h2 id="layer-arguments">Layer arguments</h2>
+<p>Define named layers on the Python PDK with <code>Pdk(name="demo", layers={"WG_CORE": (1, 0)})</code>. The map belongs to that PDK definition. <code>pdk.layer("WG_CORE")</code> returns a fresh <code>kdb.LayerInfo</code> for use with <code>cell.shapes()</code>.</p>
+<p>Annotate layer arguments with <code>LayerSpec</code> from <code>maskyard</code>. Calls with <code>straight(layer="WG_CORE")</code>, <code>straight(layer=(1, 0))</code>, and <code>straight(layer=kdb.LayerInfo(1, 0, "WG_CORE"))</code> share a cached cell when the other arguments match. In the builder, use <code>cell.shapes(pdk.layer(layer))</code> to resolve the argument for drawing. The generated name and saved arguments reflect the input that first built the cell.</p>
 
 
 

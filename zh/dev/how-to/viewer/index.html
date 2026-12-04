@@ -925,12 +925,12 @@
 
 <span class="kn">from</span><span class="w"> </span><span class="nn">pydantic</span><span class="w"> </span><span class="kn">import</span> <span class="n">Field</span>
 
-<span class="kn">from</span><span class="w"> </span><span class="nn">maskyard</span><span class="w"> </span><span class="kn">import</span> <span class="n">Cell</span><span class="p">,</span> <span class="n">Pdk</span><span class="p">,</span> <span class="n">get_or_create_pdk</span><span class="p">,</span> <span class="n">kdb</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">maskyard</span><span class="w"> </span><span class="kn">import</span> <span class="n">Cell</span><span class="p">,</span> <span class="n">Pdk</span><span class="p">,</span> <span class="n">kdb</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">maskyard.config</span><span class="w"> </span><span class="kn">import</span> <span class="n">to_dbu</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">maskyard.typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">um</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">maskyard.web</span><span class="w"> </span><span class="kn">import</span> <span class="n">create_app</span>
 
-<span class="n">pdk</span> <span class="o">=</span> <span class="n">Pdk</span><span class="p">(</span><span class="n">name</span><span class="o">=</span><span class="s2">"viewer_example"</span><span class="p">)</span>
+<span class="n">pdk</span> <span class="o">=</span> <span class="n">Pdk</span><span class="p">(</span><span class="n">name</span><span class="o">=</span><span class="s2">"viewer_example"</span><span class="p">,</span> <span class="n">layers</span><span class="o">=</span><span class="p">{</span><span class="s2">"WG_CORE"</span><span class="p">:</span> <span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="mi">0</span><span class="p">)})</span>
 
 
 <span class="nd">@pdk</span><span class="o">.</span><span class="n">pcell</span>
@@ -939,8 +939,8 @@
     <span class="o">*</span><span class="p">,</span>
     <span class="n">width</span><span class="p">:</span> <span class="n">Annotated</span><span class="p">[</span><span class="n">um</span><span class="p">,</span> <span class="n">Field</span><span class="p">(</span><span class="n">gt</span><span class="o">=</span><span class="mi">0</span><span class="p">)]</span> <span class="o">=</span> <span class="mf">0.5</span><span class="p">,</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Cell</span><span class="p">:</span>
-    <span class="n">cell</span> <span class="o">=</span> <span class="n">get_or_create_pdk</span><span class="p">(</span><span class="s2">"viewer_example"</span><span class="p">)</span><span class="o">.</span><span class="n">create_cell</span><span class="p">()</span>
-    <span class="n">cell</span><span class="o">.</span><span class="n">shapes</span><span class="p">(</span><span class="n">kdb</span><span class="o">.</span><span class="n">LayerInfo</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="mi">0</span><span class="p">))</span><span class="o">.</span><span class="n">insert</span><span class="p">(</span>
+    <span class="n">cell</span> <span class="o">=</span> <span class="n">pdk</span><span class="o">.</span><span class="n">create_cell</span><span class="p">()</span>
+    <span class="n">cell</span><span class="o">.</span><span class="n">shapes</span><span class="p">(</span><span class="n">pdk</span><span class="o">.</span><span class="n">layer</span><span class="p">(</span><span class="s2">"WG_CORE"</span><span class="p">))</span><span class="o">.</span><span class="n">insert</span><span class="p">(</span>
         <span class="n">kdb</span><span class="o">.</span><span class="n">Box</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="n">to_dbu</span><span class="p">(</span><span class="n">length</span><span class="p">),</span> <span class="n">to_dbu</span><span class="p">(</span><span class="n">width</span><span class="p">))</span>
     <span class="p">)</span>
     <span class="k">return</span> <span class="n">cell</span>

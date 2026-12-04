@@ -1,7 +1,7 @@
 """Minimal PCell decorator behavior."""
 
 from inspect import signature
-from typing import Annotated, cast
+from typing import TYPE_CHECKING, Annotated, cast
 
 import pytest
 from annotated_types import Unit
@@ -15,6 +15,9 @@ import maskyard.engine as database
 from maskyard.models.cell import automatic_cell_name
 from maskyard.serialization import CellNameError
 from maskyard.typing import dbu
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 
 def test_pcell_preserves_signature_and_commits_cell(
@@ -244,6 +247,58 @@ def test_pcell_rejects_a_unit_with_a_non_string_payload(test_engine: Engine) -> 
 
     with pytest.raises(TypeError, match=r"component.*length.*string Unit"):
         pdk.pcell(component)
+
+
+def test_pdk_resolves_layers_with_its_own_map() -> None:
+    layers = {"WG_CORE": (1, 0)}
+    pdk = oas.Pdk(name="first", layers=layers)
+    layers["WG_CORE"] = (2, 0)
+    other_pdk = oas.Pdk(name="second", layers=layers)
+
+    resolved = pdk.layer("WG_CORE")
+    assert (resolved.layer, resolved.datatype, resolved.name) == (1, 0, "WG_CORE")
+    assert other_pdk.layer("WG_CORE").layer == 2
+    resolved.name = "CHANGED"
+    assert pdk.layer((1, 0)).name == "WG_CORE"
+    assert pdk.layer(oas.kdb.LayerInfo("WG_CORE")).layer == 1
+    assert pdk.layer((9, 0)).name == ""
+    with pytest.raises(LookupError, match="MISSING"):
+        pdk.layer("MISSING")
+    with pytest.raises(ValueError, match="share"):
+        oas.Pdk(name="duplicate", layers={"CORE": (1, 0), "WG": (1, 0)})
+
+
+def test_pcell_normalizes_equivalent_layer_arguments(test_engine: Engine) -> None:
+    pdk = oas.Pdk(name="layers", layers={"WG_CORE": (1, 0), "WG_PIN": (1, 1)})
+    seen: list[tuple[int, int, str]] = []
+    default_layer = pdk.layer("WG_CORE")
+
+    def straight(layer: oas.kdb.LayerInfo = default_layer) -> oas.Cell:
+        seen.append((layer.layer, layer.datatype, layer.name))
+        cell = pdk.create_cell()
+        cell.shapes(layer).insert(oas.kdb.Box(0, 0, 10, 10))
+        return cell
+
+    component = cast("Callable[..., oas.Cell]", pdk.pcell(straight))
+    with database.session_context():
+        first_id = component("WG_CORE").id
+        assert first_id is not None
+    # A fresh wrapper and session also reuse the persisted cache entry.
+    component = cast("Callable[..., oas.Cell]", pdk.pcell(straight))
+    with database.session_context():
+        for layer in (
+            (1, 0),
+            pdk.layer("WG_CORE"),
+            oas.kdb.LayerInfo(1, 0),
+            oas.kdb.LayerInfo(1, 0, "OTHER"),
+        ):
+            assert component(layer=layer).id == first_id
+        saved = component()
+        assert saved.id == first_id
+        assert saved.name == "straight_LWG_CORE"
+        assert saved.parameters["layer"] == f"!#LayerInfo {pdk.layer('WG_CORE')}"
+        assert component(layer="WG_PIN").id != first_id
+    assert seen == [(1, 0, "WG_CORE"), (1, 1, "WG_PIN")]
 
 
 def test_nested_pcell_restores_outer_automatic_name(test_engine: Engine) -> None:

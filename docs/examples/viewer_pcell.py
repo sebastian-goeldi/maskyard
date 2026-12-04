@@ -4,12 +4,12 @@ from typing import Annotated
 
 from pydantic import Field
 
-from maskyard import Cell, Pdk, get_or_create_pdk, kdb
+from maskyard import Cell, Pdk, kdb
 from maskyard.config import to_dbu
 from maskyard.typing import um
 from maskyard.web import create_app
 
-pdk = Pdk(name="viewer_example")
+pdk = Pdk(name="viewer_example", layers={"WG_CORE": (1, 0)})
 
 
 @pdk.pcell
@@ -18,8 +18,8 @@ def straight(
     *,
     width: Annotated[um, Field(gt=0)] = 0.5,
 ) -> Cell:
-    cell = get_or_create_pdk("viewer_example").create_cell()
-    cell.shapes(kdb.LayerInfo(1, 0)).insert(
+    cell = pdk.create_cell()
+    cell.shapes(pdk.layer("WG_CORE")).insert(
         kdb.Box(0, 0, to_dbu(length), to_dbu(width))
     )
     return cell

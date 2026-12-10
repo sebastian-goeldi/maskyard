@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Self, overload
 
 from sqlalchemy import LargeBinary, UniqueConstraint, or_
 from sqlalchemy import select as sa_select
+from sqlalchemy.exc import MultipleResultsFound, NoResultFound
 from sqlalchemy.orm import aliased, object_session, relationship
 from sqlalchemy.orm.attributes import flag_modified
 from sqlmodel import JSON, Field, Relationship, SQLModel, col, select
@@ -18,7 +19,7 @@ from ..serialization import CellNameError
 from ..typing import JSONSerializable  # noqa: TC001 - SQLModel resolves field types.
 from .cross_section import SymmetricCrossSection
 from .geometry import Geometry
-from .instance import Instance
+from .instance import Instance, VirtualInstance
 from .layer import Layer
 from .port import CellPort, Port
 from .transformable import Transformable
@@ -31,6 +32,7 @@ if TYPE_CHECKING:
 
     from .pcell import PCell
     from .pdk import Pdk
+    from .virtual import VirtualCell
 
 automatic_cell_name: ContextVar[str | None] = ContextVar[str | None](
     "automatic_cell_name", default=None
@@ -74,13 +76,29 @@ class Cell(SQLModel, Transformable, table=True):
             cascade="all, delete-orphan",
         )
     )
+    virtual_instances: list[VirtualInstance] = Relationship(
+        sa_relationship=relationship(
+            "VirtualInstance",
+            back_populates="parent_cell",
+            foreign_keys="[VirtualInstance.parent_cell_id]",
+            cascade="all, delete-orphan",
+        )
+    )
+    virtual_references: list[VirtualInstance] = Relationship(
+        sa_relationship=relationship(
+            "VirtualInstance",
+            back_populates="regular_cell",
+            foreign_keys="[VirtualInstance.cell_id]",
+            cascade="all, delete",
+        )
+    )
     ports: list[CellPort] = Relationship(
         sa_relationship=relationship(
             "CellPort", back_populates="cell", cascade="all, delete-orphan"
         )
     )
 
-    def bbox(self, layer: Layer | None = None) -> kdb.Box:
+    def bbox(self, layer: Layer | kdb.LayerInfo | None = None) -> kdb.Box:
         """Combine local geometry and instance bounds in cell coordinates.
 
         Args:
@@ -118,12 +136,12 @@ class Cell(SQLModel, Transformable, table=True):
             flag_modified(geometry, "layout")
         for port in ports:
             port.transform(trans)
-        for instance in instances:
+        for instance in [*instances, *self.virtual_instances]:
             instance.transform(trans)
         return self
 
     def get_port(self, name: str) -> CellPort:
-        """Query the current cell's saved ports by name.
+        """Look up a port by name.
 
         Args:
             name: Port name within the cell.
@@ -135,11 +153,14 @@ class Cell(SQLModel, Transformable, table=True):
             NoResultFound: If no port matches.
             MultipleResultsFound: If more than one port matches.
         """
-        session = get_context_session(self)
-
-        return session.execute(
-            select(CellPort).where(CellPort.cell_id == self.id, CellPort.name == name)
-        ).scalar_one()
+        matches = [port for port in self.ports if port.name == name]
+        if not matches:
+            raise NoResultFound(f"Port {name!r} does not exist on {self.name!r}")
+        if len(matches) > 1:
+            raise MultipleResultsFound(
+                f"Multiple ports named {name!r} on {self.name!r}"
+            )
+        return matches[0]
 
     def get_instance(self, name: str) -> Instance:
         """Query the current cell's saved instances by name.
@@ -247,7 +268,6 @@ class Cell(SQLModel, Transformable, table=True):
         inst = Instance(
             name=name,
             cplx_trans=trans_,
-            virtual=False,
             cell=cell,
             a=a if a is not None else kdb.Vector(),
             b=b if b is not None else kdb.Vector(),
@@ -306,6 +326,31 @@ class Cell(SQLModel, Transformable, table=True):
             datatype=result.datatype,
             name=result.name,  # ty: ignore[invalid-argument-type]
         )
+
+    def add_virtual_instance(
+        self,
+        cell: Cell | VirtualCell,
+        *,
+        name: str | None = None,
+        trans: kdb.DCplxTrans | None = None,
+        a: kdb.DVector | None = None,
+        b: kdb.DVector | None = None,
+        na: int = 0,
+        nb: int = 0,
+    ) -> VirtualInstance:
+        from .virtual import make_virtual_instance
+
+        instance = make_virtual_instance(
+            cell, name=name, trans=trans, a=a, b=b, na=na, nb=nb
+        )
+        self.virtual_instances.append(instance)
+        return instance
+
+    def materialize_virtual_instances(self) -> list[Instance]:
+        """Stage regular instances for the pending placements in this hierarchy."""
+        from .virtual import materialize_virtual_instances
+
+        return materialize_virtual_instances(self)
 
     def shapes(self, layer: kdb.LayerInfo) -> kdb.Shapes:
         """Return the mutable collection of local shapes on a layer."""
@@ -590,6 +635,8 @@ class Cell(SQLModel, Transformable, table=True):
             options: Reserved save options. The current implementation uses KLayout
                 defaults.
         """
+        if self.materialize_virtual_instances():
+            get_context_session(self).commit()
         path = Path(path)
         ly = kdb.Layout()
         ly.dbu = settings.dbu
@@ -880,7 +927,6 @@ class FillOperator(kdb.TileOutputReceiver):
                     Instance(
                         name=None,
                         cplx_trans=inst.cplx_trans,
-                        virtual=False,
                         a=inst.a,
                         na=inst.na,
                         b=inst.b,
@@ -893,7 +939,6 @@ class FillOperator(kdb.TileOutputReceiver):
                     Instance(
                         name=None,
                         cplx_trans=inst.cplx_trans,
-                        virtual=False,
                         cell=self.fc,
                     )
                 )

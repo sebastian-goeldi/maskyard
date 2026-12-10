@@ -46,6 +46,7 @@ from .cell import create_cell as _create_cell
 from .cross_section import SymmetricCrossSection
 from .dependency import Dependency
 from .pcell import PCell
+from .virtual import validate_virtual_instances
 
 if TYPE_CHECKING:
     from collections.abc import Hashable, Mapping, Sequence
@@ -432,6 +433,7 @@ class Pdk(SQLModel, table=True):
                     if cell_id is not None:
                         saved = session.get(Cell, cell_id)
                         if saved is not None:
+                            validate_virtual_instances(saved)
                             return saved
                         del cache[cache_key]
 
@@ -453,6 +455,7 @@ class Pdk(SQLModel, table=True):
                             saved = session.get(Cell, existing_id)
                             if saved is not None:
                                 cache[cache_key] = existing_id
+                                validate_virtual_instances(saved)
                                 return saved
 
                         with automatic_cell_name.set(name):
@@ -480,6 +483,9 @@ class Pdk(SQLModel, table=True):
                         cell_session.add(cell)
                         cell_info.data = {**cell_info.data}
                         cell_session.add(cell_info)
+                        cell.materialize_virtual_instances()
+                        cell_session.flush()
+                        validate_virtual_instances(cell)
                         cell_session.commit()
                         if cell.id is not None:
                             cache[cache_key] = cell.id

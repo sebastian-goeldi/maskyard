@@ -10,6 +10,7 @@ from . import (
     pcell,
     pdk,
     port,
+    virtual,
 )
 
 __all__ = [
@@ -24,4 +25,5 @@ __all__ = [
     "pcell",
     "pdk",
     "port",
+    "virtual",
 ]

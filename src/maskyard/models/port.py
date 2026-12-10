@@ -16,21 +16,23 @@ from .transformable import Transformable
 if TYPE_CHECKING:
     from ..typing import Angle
     from .cell import Cell
-    from .instance import Instance
+    from .instance import Instance, VirtualInstance
+    from .virtual import VirtualCell
 
 
 class Port(ABC):
-    name: str
+    if TYPE_CHECKING:
+
+        @property
+        def name(self) -> str: ...
+
+        @property
+        def transformation(self) -> kdb.Trans | kdb.DCplxTrans: ...
 
     @property
     def cross_section(self) -> SymmetricCrossSection:
         """Return the cross section that defines the port."""
         raise NotImplementedError
-
-    @property
-    @abstractmethod
-    def transformation(self) -> kdb.Trans | kdb.DCplxTrans:
-        """Return the transform in the port's native representation."""
 
     @property
     @abstractmethod
@@ -211,20 +213,8 @@ class Port(ABC):
             self.dcplx_trans.disp = to_um(kdb.Vector(*pos))
 
 
-class CellPort(SQLModel, Port, Transformable, table=True):
-    model_config = SQLModelConfig(arbitrary_types_allowed=True)
-
-    id: int | None = Field(default=None, primary_key=True)
-    name: str
-    transformation: kdb.Trans | kdb.DCplxTrans = Field(
-        default_factory=kdb.Trans, sa_type=PortTrans
-    )
-    cell_id: int = Field(default=None, foreign_key="cell.id", ondelete="CASCADE")
-    cell: Cell = Relationship(back_populates="ports")
-    cross_section_id: int = Field(
-        default=None, foreign_key="symmetriccrosssection.id", ondelete="CASCADE"
-    )
-    cross_section: SymmetricCrossSection = Relationship()
+class _StoredPort(Port, Transformable):
+    transformation: kdb.Trans | kdb.DCplxTrans
 
     @property
     def trans(self) -> kdb.Trans:
@@ -354,12 +344,50 @@ class CellPort(SQLModel, Port, Transformable, table=True):
         return self.transformed()
 
 
+class CellPort(SQLModel, _StoredPort, table=True):
+    model_config = SQLModelConfig(arbitrary_types_allowed=True)
+
+    id: int | None = Field(default=None, primary_key=True)
+    name: str
+    transformation: kdb.Trans | kdb.DCplxTrans = Field(
+        default_factory=kdb.Trans, sa_type=PortTrans
+    )
+    cross_section_id: int = Field(
+        default=None, foreign_key="symmetriccrosssection.id", ondelete="CASCADE"
+    )
+
+    cell_id: int = Field(default=None, foreign_key="cell.id", ondelete="CASCADE")
+    cell: Cell = Relationship(back_populates="ports")
+    cross_section: SymmetricCrossSection = Relationship()
+
+
+class VirtualCellPort(SQLModel, _StoredPort, table=True):
+    model_config = SQLModelConfig(arbitrary_types_allowed=True)
+
+    id: int | None = Field(default=None, primary_key=True)
+    name: str
+    transformation: kdb.Trans | kdb.DCplxTrans = Field(
+        default_factory=kdb.Trans, sa_type=PortTrans
+    )
+    cross_section_id: int = Field(
+        default=None, foreign_key="symmetriccrosssection.id", ondelete="CASCADE"
+    )
+
+    cell_id: int = Field(default=None, foreign_key="virtualcell.id", ondelete="CASCADE")
+    cell: VirtualCell = Relationship(back_populates="ports")
+    cross_section: SymmetricCrossSection = Relationship()
+
+
 @dataclass
 class InstancePort(Port):
-    instance: Instance
-    cell_port: CellPort
+    instance: Instance | VirtualInstance
+    cell_port: CellPort | VirtualCellPort
     ia: int = 0
     ib: int = 0
+
+    @property
+    def name(self) -> str:
+        return self.cell_port.name
 
     @property
     def cross_section(self) -> SymmetricCrossSection:
@@ -386,14 +414,22 @@ class InstancePort(Port):
     @property
     def transformation(self) -> kdb.Trans | kdb.DCplxTrans:
         """Return the derived port transform in parent-cell coordinates."""
-        offset = self.instance.a * max(0, self.ia) + self.instance.b * max(0, self.ib)
+        from .instance import VirtualInstance
+
+        instance = self.instance
+        if isinstance(instance, VirtualInstance):
+            offset = instance.a * max(0, self.ia) + instance.b * max(0, self.ib)
+            return (
+                kdb.DCplxTrans(offset)
+                * instance.dcplx_trans
+                * self.cell_port.dcplx_trans
+            )
+        offset = instance.a * max(0, self.ia) + instance.b * max(0, self.ib)
         if (
             isinstance(self.cell_port.transformation, kdb.Trans)
-            and not self.instance.cplx_trans.is_complex()
+            and not instance.cplx_trans.is_complex()
         ):
-            return (
-                kdb.Trans(offset) * self.instance.trans * self.cell_port.transformation
-            )
+            return kdb.Trans(offset) * instance.trans * self.cell_port.transformation
         return (
             kdb.DCplxTrans(offset.to_dtype(settings.dbu))
             * self.instance.dcplx_trans

@@ -2,30 +2,51 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Self, overload
 
-from sqlmodel import Field, Relationship, SQLModel, select
+from sqlalchemy import CheckConstraint, Index
+from sqlalchemy.orm import relationship
+from sqlmodel import Field, Relationship, SQLModel
 from sqlmodel.main import SQLModelConfig
 
 from .. import kdb
 from ..config import settings
 from ..engine import get_context_session
 from .info import InfoBase
-from .port import CellPort, InstancePort, Port
-from .trans import InstanceTrans
+from .port import InstancePort, Port
+from .trans import InstanceTrans, VirtualInstanceTrans
 from .transformable import Transformable
-from .vector import Vector
+from .vector import DoubleVector, Vector
 
 if TYPE_CHECKING:
     from .cell import Cell
     from .layer import Layer
+    from .virtual import VirtualCell
 
 
 class Instance(SQLModel, Transformable, table=True):
+    __table_args__ = (
+        Index(
+            "uq_instance_virtual_element",
+            "virtual_instance_id",
+            "virtual_element",
+            unique=True,
+        ),
+    )
     model_config = SQLModelConfig(arbitrary_types_allowed=True)
 
     id: int | None = Field(default=None, primary_key=True)
     name: str | None = None
     cplx_trans: kdb.ICplxTrans = Field(sa_type=InstanceTrans)
-    virtual: bool
+
+    virtual_instance_id: int | None = Field(
+        default=None, foreign_key="virtualinstance.id", ondelete="SET NULL"
+    )
+    virtual_delta: kdb.DCplxTrans | None = Field(
+        default=None, sa_type=VirtualInstanceTrans
+    )
+    virtual_element: int | None = None
+    virtual_instance: VirtualInstance | None = Relationship(
+        sa_relationship=relationship("VirtualInstance", back_populates="instances")
+    )
 
     a: kdb.Vector = Field(default=kdb.Vector(), sa_type=Vector)
     b: kdb.Vector = Field(default=kdb.Vector(), sa_type=Vector)
@@ -49,7 +70,7 @@ class Instance(SQLModel, Transformable, table=True):
         sa_relationship_kwargs={"foreign_keys": "[Instance.parent_cell_id]"},
     )
 
-    def bbox(self, layer: Layer | None = None) -> kdb.Box:
+    def bbox(self, layer: Layer | kdb.LayerInfo | None = None) -> kdb.Box:
         """Compute the bounds of every placement in parent-cell coordinates.
 
         Args:
@@ -109,25 +130,9 @@ class Instance(SQLModel, Transformable, table=True):
             ValueError: If a supplied index reaches or exceeds the array size.
             NoResultFound: If the referenced cell has no port with that name.
         """
-        session = get_context_session(self)
-        if ia is not None and ia >= self.na:
-            raise ValueError(
-                f"Instance {self.name!r} has only {self.na} "
-                f"instances in the array, not {ia}"
-            )
-        if ib is not None and ib >= self.nb:
-            raise ValueError(
-                f"Instance {self.name!r} has only {self.nb} "
-                f"instances in the array, not {ib}"
-            )
-
-        cell_port = session.execute(
-            select(CellPort).where(
-                CellPort.cell_id == self.cell_id, CellPort.name == name
-            )
-        ).scalar_one()
-
-        return InstancePort(instance=self, cell_port=cell_port, ia=ia or 0, ib=ib or 0)
+        if not (0 <= (ia or 0) < max(1, self.na) and 0 <= (ib or 0) < max(1, self.nb)):
+            raise ValueError(f"Port indices {(ia, ib)} are outside the array")
+        return InstancePort(self, self.cell.get_port(name), ia or 0, ib or 0)
 
     @property
     def trans(self) -> kdb.Trans:
@@ -194,7 +199,7 @@ class Instance(SQLModel, Transformable, table=True):
     def connect(
         self,
         port: str | Port | None,
-        other: Instance,
+        other: Instance | VirtualInstance,
         other_port_name: str | int | tuple[int | str, int, int] | None,
         *,
         mirror: bool = False,
@@ -209,7 +214,7 @@ class Instance(SQLModel, Transformable, table=True):
     def connect(
         self,
         port: str | tuple[str, int, int],
-        other: Instance | Port,
+        other: Instance | VirtualInstance | Port,
         other_port_name: str | tuple[str, int, int] | None = None,
         *,
         mirror: bool = False,
@@ -247,6 +252,16 @@ class Instance(SQLModel, Transformable, table=True):
                 supplied array index exceeds its upper bound.
             NoResultFound: If a named port does not exist.
         """
+        if isinstance(other, VirtualInstance) or (
+            isinstance(other, InstancePort)
+            and isinstance(other.instance, VirtualInstance)
+        ):
+            session = get_context_session(self)
+            _connect_precise(
+                self, port, other, other_port_name, mirror, use_mirror, use_angle
+            )
+            session.commit()
+            return self
         if allow_width_mismatch is None:
             allow_width_mismatch = settings.allow_width_mismatch
         if allow_layer_mismatch is None:
@@ -336,3 +351,179 @@ class Instance(SQLModel, Transformable, table=True):
 class InstanceInfo(InfoBase, table=True):
     id: int | None = Field(foreign_key="instance.id", primary_key=True)
     instance: Instance = Relationship(back_populates="info")
+
+
+class VirtualInstance(SQLModel, Transformable, table=True):
+    __table_args__ = (
+        CheckConstraint("(cell_id IS NULL) <> (virtual_cell_id IS NULL)"),
+        CheckConstraint("(parent_cell_id IS NULL) <> (parent_virtual_cell_id IS NULL)"),
+    )
+    model_config = SQLModelConfig(arbitrary_types_allowed=True)
+
+    id: int | None = Field(default=None, primary_key=True)
+    name: str | None = None
+    dcplx_trans: kdb.DCplxTrans = Field(
+        default_factory=kdb.DCplxTrans, sa_type=VirtualInstanceTrans
+    )
+    a: kdb.DVector = Field(default_factory=kdb.DVector, sa_type=DoubleVector)
+    b: kdb.DVector = Field(default_factory=kdb.DVector, sa_type=DoubleVector)
+    na: int = 0
+    nb: int = 0
+
+    cell_id: int | None = Field(default=None, foreign_key="cell.id", index=True)
+    virtual_cell_id: int | None = Field(
+        default=None, foreign_key="virtualcell.id", index=True
+    )
+    parent_cell_id: int | None = Field(default=None, foreign_key="cell.id", index=True)
+    parent_virtual_cell_id: int | None = Field(
+        default=None, foreign_key="virtualcell.id", index=True
+    )
+    regular_cell: Cell | None = Relationship(
+        sa_relationship=relationship(
+            "Cell",
+            back_populates="virtual_references",
+            foreign_keys="[VirtualInstance.cell_id]",
+        ),
+    )
+    virtual_cell: VirtualCell | None = Relationship(
+        sa_relationship=relationship(
+            "VirtualCell",
+            back_populates="virtual_references",
+            foreign_keys="[VirtualInstance.virtual_cell_id]",
+        ),
+    )
+    parent_cell: Cell | None = Relationship(
+        sa_relationship=relationship(
+            "Cell",
+            back_populates="virtual_instances",
+            foreign_keys="[VirtualInstance.parent_cell_id]",
+        ),
+    )
+    parent_virtual_cell: VirtualCell | None = Relationship(
+        sa_relationship=relationship(
+            "VirtualCell",
+            back_populates="instances",
+            foreign_keys="[VirtualInstance.parent_virtual_cell_id]",
+        ),
+    )
+    instances: list[Instance] = Relationship(
+        sa_relationship=relationship("Instance", back_populates="virtual_instance")
+    )
+    info: VirtualInstanceInfo = Relationship(
+        back_populates="instance", cascade_delete=True
+    )
+
+    @property
+    def cell(self) -> Cell | VirtualCell:
+        child = (
+            self.regular_cell if self.regular_cell is not None else self.virtual_cell
+        )
+        if child is None:
+            raise ValueError("A virtual instance requires a target cell")
+        return child
+
+    @property
+    def parent(self) -> Cell | VirtualCell:
+        parent = (
+            self.parent_cell
+            if self.parent_cell is not None
+            else self.parent_virtual_cell
+        )
+        if parent is None:
+            raise ValueError("A virtual instance requires a parent cell")
+        return parent
+
+    @property
+    def mirrored(self) -> bool:
+        return self.dcplx_trans.is_mirror()
+
+    @mirrored.setter
+    def mirrored(self, value: bool) -> None:
+        trans = self.dcplx_trans.dup()
+        trans.mirror = value
+        self.dcplx_trans = trans
+
+    def dbbox(self, layer: Layer | kdb.LayerInfo | None = None) -> kdb.DBox:
+        from .virtual import source_bounds
+
+        box = source_bounds(self.cell, layer).transformed(self.dcplx_trans)
+        a = self.a * max(0, self.na - 1)
+        b = self.b * max(0, self.nb - 1)
+        return (
+            box
+            + box.moved(a.x, a.y)
+            + box.moved(b.x, b.y)
+            + box.moved(a.x + b.x, a.y + b.y)
+        )
+
+    def bbox(self, layer: Layer | kdb.LayerInfo | None = None) -> kdb.Box:
+        return self.dbbox(layer).to_itype(settings.dbu)
+
+    def transform(self, trans: kdb.Trans | kdb.DCplxTrans) -> Self:
+        if isinstance(trans, kdb.Trans):
+            trans = kdb.DCplxTrans(trans.to_dtype(settings.dbu))
+        self.dcplx_trans = trans * self.dcplx_trans
+        self.a = trans * self.a
+        self.b = trans * self.b
+        return self
+
+    def get_port(self, name: str, ia: int = 0, ib: int = 0) -> InstancePort:
+        if not (0 <= ia < max(1, self.na) and 0 <= ib < max(1, self.nb)):
+            raise ValueError(f"Port indices {(ia, ib)} are outside the array")
+        return InstancePort(self, self.cell.get_port(name), ia, ib)
+
+    def connect(
+        self,
+        port: str | tuple[str, int, int],
+        other: Instance | VirtualInstance | Port,
+        other_port_name: str | tuple[str, int, int] | None = None,
+        *,
+        mirror: bool = False,
+        use_mirror: bool | None = None,
+        use_angle: bool | None = None,
+    ) -> Self:
+        _connect_precise(
+            self, port, other, other_port_name, mirror, use_mirror, use_angle
+        )
+        return self
+
+
+def _connect_precise(
+    instance: Instance | VirtualInstance,
+    port: str | tuple[str, int, int],
+    other: Instance | VirtualInstance | Port,
+    other_port_name: str | tuple[str, int, int] | None,
+    mirror: bool,
+    use_mirror: bool | None,
+    use_angle: bool | None,
+) -> None:
+    if isinstance(other, (Instance, VirtualInstance)):
+        if other_port_name is None:
+            raise ValueError("A target instance requires a port name")
+        args = (
+            (other_port_name,) if isinstance(other_port_name, str) else other_port_name
+        )
+        target = other.get_port(*args).dcplx_trans
+    else:
+        target = other.dcplx_trans
+    args = (port,) if isinstance(port, str) else port
+    source = instance.get_port(*args).dcplx_trans
+    current = instance.dcplx_trans
+    use_angle = settings.connect_use_angle if use_angle is None else use_angle
+    use_mirror = settings.connect_use_mirror if use_mirror is None else use_mirror
+    if use_angle:
+        if not use_mirror:
+            mirror ^= current.is_mirror() ^ source.is_mirror()
+            target.mirror = False
+        facing = kdb.DCplxTrans.M90 if mirror else kdb.DCplxTrans.R180
+        correction = target * facing * source.inverted()
+    else:
+        correction = kdb.DCplxTrans(target.disp - source.disp)
+    instance.transform(correction)
+
+
+class VirtualInstanceInfo(InfoBase, table=True):
+    id: int | None = Field(
+        default=None, foreign_key="virtualinstance.id", primary_key=True
+    )
+    instance: VirtualInstance = Relationship(back_populates="info")

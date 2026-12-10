@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from queue import Empty, Queue
 from threading import Lock, Thread
 from time import monotonic
-from typing import TYPE_CHECKING, Self
+from typing import TYPE_CHECKING
 
 from sqlalchemy.orm import object_session
 from sqlmodel import Session
@@ -18,10 +18,16 @@ from . import engine as database
 from . import kdb
 from .models.cell import Cell, CellInfo, CellParameters, CellParameterUnits
 from .models.geometry import Geometry, Layout
-from .models.instance import Instance
-from .models.port import CellPort
+from .models.instance import (
+    Instance,
+    InstanceInfo,
+    VirtualInstance,
+    VirtualInstanceInfo,
+)
+from .models.port import CellPort, VirtualCellPort
 from .models.trans import InstanceTrans, PortTrans
 from .models.vector import Vector
+from .models.virtual import VirtualCell, validate_virtual_instances
 
 if TYPE_CHECKING:
     from sqlalchemy.engine import Engine
@@ -40,7 +46,10 @@ class InstanceWrite:
     b: bytes | None = None
     na: int = 0
     nb: int = 0
-    virtual: bool = False
+    virtual_source: int | None = None
+    virtual_delta: bytes | None = None
+    virtual_element: int | None = None
+    info: dict[str, JSONSerializable] | None = None
 
 
 @dataclass(frozen=True)
@@ -50,6 +59,27 @@ class PortWrite:
     name: str
     cross_section_id: int
     transformation: bytes
+
+
+@dataclass(frozen=True)
+class VirtualInstanceWrite:
+    child: int | CellWrite | VirtualCellWrite
+    virtual_target: bool
+    name: str | None
+    trans: bytes
+    a: bytes
+    b: bytes
+    na: int
+    nb: int
+    info: dict[str, JSONSerializable] | None = None
+
+
+@dataclass(frozen=True)
+class VirtualCellWrite:
+    name: str
+    polygons: dict[str, list[str]]
+    ports: tuple[PortWrite, ...]
+    instances: tuple[VirtualInstanceWrite, ...]
 
 
 @dataclass(frozen=True)
@@ -66,8 +96,10 @@ class CellWrite:
     hashkey: bytes | None = None
     parameter_units: dict[str, str] = field(default_factory=dict)
 
+    virtual_instances: tuple[VirtualInstanceWrite, ...] = ()
+
     @classmethod
-    def from_cell(cls, cell: Cell) -> Self:
+    def from_cell(cls, cell: Cell) -> CellWrite:
         """Snapshot an unsaved cell and its relationships for another thread.
 
         Args:
@@ -84,15 +116,21 @@ class CellWrite:
         return cls._from_cell(cell, {}, set())
 
     @classmethod
-    def _from_cell(cls, cell: Cell, seen: dict[int, Self], visiting: set[int]) -> Self:
+    def _from_cell(
+        cls,
+        cell: Cell,
+        seen: dict[int, CellWrite | VirtualCellWrite],
+        visiting: set[int],
+    ) -> CellWrite:
         """Recursively snapshot shared child cells and detect cycles."""
         if cell.id is not None:
             raise ValueError("CellWrite.from_cell requires a new, unsaved cell")
         if object_session(cell) is not None:
             raise ValueError("CellWrite.from_cell requires a session-free cell")
         identity = id(cell)
-        if identity in seen:
-            return seen[identity]
+        cached = seen.get(identity)
+        if isinstance(cached, CellWrite):
+            return cached
         if identity in visiting:
             raise ValueError("Cell instances cannot contain a cycle")
         visiting.add(identity)
@@ -102,6 +140,9 @@ class CellWrite:
         if geometry is None:
             raise ValueError("Cell geometry cannot be empty")
         instances = []
+        source_indices = {
+            id(instance): index for index, instance in enumerate(cell.virtual_instances)
+        }
         for instance in cell.instances:
             child = instance.cell
             child_ref = (
@@ -118,27 +159,32 @@ class CellWrite:
                     b=Vector().process_bind_param(instance.b, database.engine.dialect),
                     na=instance.na,
                     nb=instance.nb,
-                    virtual=instance.virtual,
+                    virtual_source=(
+                        source_indices[id(instance.virtual_instance)]
+                        if instance.virtual_instance is not None
+                        else None
+                    ),
+                    virtual_delta=(
+                        instance.virtual_delta.to_bytes()
+                        if instance.virtual_delta is not None
+                        else None
+                    ),
+                    virtual_element=instance.virtual_element,
+                    info=deepcopy(instance.info.data)
+                    if instance.info is not None
+                    else None,
                 )
             )
-        ports = []
-        for port in cell.ports:
-            cross_section_id = port.cross_section_id or port.cross_section.id
-            if cross_section_id is None:
-                raise ValueError("A port's cross section must be saved first")
-            transformation = PortTrans().process_bind_param(
-                port.transformation, database.engine.dialect
-            )
-            if transformation is None:
-                raise ValueError("Port transformation cannot be empty")
-            ports.append(PortWrite(port.name, cross_section_id, transformation))
         result = cls(
             name=cell.name,
             geometry=geometry,
             info=deepcopy(cell.info.data),
             settings=deepcopy(cell.parameters.data),
             instances=tuple(instances),
-            ports=tuple(ports),
+            ports=_snapshot_ports(cell),
+            virtual_instances=_snapshot_virtual_instances(
+                cell.virtual_instances, seen, visiting
+            ),
             pcell_id=cell.pcell_id,
             hashkey=cell.hashkey,
             parameter_units=(
@@ -150,6 +196,77 @@ class CellWrite:
         seen[identity] = result
         visiting.remove(identity)
         return result
+
+
+def _snapshot_ports(cell: Cell | VirtualCell) -> tuple[PortWrite, ...]:
+    ports = []
+    for port in cell.ports:
+        cross_section_id = port.cross_section_id or port.cross_section.id
+        if cross_section_id is None:
+            raise ValueError("A port's cross section must be saved first")
+        transformation = PortTrans().process_bind_param(
+            port.transformation, database.engine.dialect
+        )
+        if transformation is None:
+            raise ValueError("Port transformation cannot be empty")
+        ports.append(PortWrite(port.name, cross_section_id, transformation))
+    return tuple(ports)
+
+
+def _snapshot_virtual_instances(
+    instances: list[VirtualInstance],
+    seen: dict[int, CellWrite | VirtualCellWrite],
+    visiting: set[int],
+) -> tuple[VirtualInstanceWrite, ...]:
+    result = []
+    for instance in instances:
+        child = instance.cell
+        virtual_target = isinstance(child, VirtualCell)
+        if child.id is not None:
+            child_ref = child.id
+        elif virtual_target:
+            child_ref = _snapshot_virtual_cell(child, seen, visiting)
+        else:
+            child_ref = CellWrite._from_cell(child, seen, visiting)
+        result.append(
+            VirtualInstanceWrite(
+                child_ref,
+                virtual_target,
+                instance.name,
+                instance.dcplx_trans.to_bytes(),
+                instance.a.to_bytes(),
+                instance.b.to_bytes(),
+                instance.na,
+                instance.nb,
+                deepcopy(instance.info.data) if instance.info is not None else None,
+            )
+        )
+    return tuple(result)
+
+
+def _snapshot_virtual_cell(
+    cell: VirtualCell,
+    seen: dict[int, CellWrite | VirtualCellWrite],
+    visiting: set[int],
+) -> VirtualCellWrite:
+    key = id(cell)
+    if object_session(cell) is not None:
+        raise ValueError("An unsaved virtual child must be session-free")
+    if key in visiting:
+        raise ValueError("Cell instances cannot contain a cycle")
+    cached = seen.get(key)
+    if isinstance(cached, VirtualCellWrite):
+        return cached
+    visiting.add(key)
+    result = VirtualCellWrite(
+        cell.name,
+        deepcopy(cell.polygons),
+        _snapshot_ports(cell),
+        _snapshot_virtual_instances(cell.instances, seen, visiting),
+    )
+    seen[key] = result
+    visiting.remove(key)
+    return result
 
 
 @dataclass
@@ -259,8 +376,12 @@ class CellWriter:
             for request in active:
                 cell = self._make_cell(session, request.cell, {})
                 session.add(cell)
+                cell.materialize_virtual_instances()
                 cells.append(cell)
             session.flush()
+            for cell in cells:
+                if cell.pcell_id is not None:
+                    validate_virtual_instances(cell)
             ids = [self._cell_id(cell) for cell in cells]
             session.commit()
             for request, cell_id in zip(active, ids, strict=True):
@@ -281,12 +402,13 @@ class CellWriter:
         return cell.id
 
     def _make_cell(
-        self, session: Session, data: CellWrite, seen: dict[int, Cell]
+        self, session: Session, data: CellWrite, seen: dict[int, Cell | VirtualCell]
     ) -> Cell:
         """Rebuild a snapshot as ORM objects, reusing shared children."""
         identity = id(data)
-        if identity in seen:
-            return seen[identity]
+        cached = seen.get(identity)
+        if isinstance(cached, Cell):
+            return cached
         layout = kdb.Layout()
         layout.read_bytes(data.geometry)
         cell = Cell(
@@ -300,18 +422,12 @@ class CellWriter:
         cell.parameter_units = CellParameterUnits(
             id=None, data=data.parameter_units.copy()
         )
-        for spec in data.ports:
-            transformation = PortTrans().process_result_value(
-                spec.transformation, session.get_bind().dialect
-            )
-            cell.ports.append(
-                CellPort(
-                    name=spec.name,
-                    cross_section_id=spec.cross_section_id,
-                    transformation=transformation,
-                )
-            )
+        self._restore_ports(session, cell, data.ports)
         seen[identity] = cell
+        for spec in data.virtual_instances:
+            cell.virtual_instances.append(
+                self._make_virtual_instance(session, spec, seen)
+            )
         for spec in data.instances:
             child = (
                 self._make_cell(session, spec.child, seen)
@@ -346,10 +462,96 @@ class CellWriter:
                     ),
                     na=spec.na,
                     nb=spec.nb,
-                    virtual=spec.virtual,
+                    virtual_instance=(
+                        cell.virtual_instances[spec.virtual_source]
+                        if spec.virtual_source is not None
+                        else None
+                    ),
+                    virtual_delta=(
+                        kdb.DCplxTrans.from_bytes(spec.virtual_delta)
+                        if spec.virtual_delta is not None
+                        else None
+                    ),
+                    virtual_element=spec.virtual_element,
+                    info=InstanceInfo(id=None, data=deepcopy(spec.info))
+                    if spec.info is not None
+                    else None,
                     cell=child,
                 )
             )
+        return cell
+
+    @staticmethod
+    def _restore_ports(
+        session: Session, cell: Cell | VirtualCell, ports: tuple[PortWrite, ...]
+    ) -> None:
+        for spec in ports:
+            transformation = PortTrans().process_result_value(
+                spec.transformation, session.get_bind().dialect
+            )
+            if transformation is None:
+                raise ValueError("Port transformation cannot be empty")
+            if isinstance(cell, VirtualCell):
+                cell.ports.append(
+                    VirtualCellPort(
+                        name=spec.name,
+                        cross_section_id=spec.cross_section_id,
+                        transformation=transformation,
+                    )
+                )
+            else:
+                cell.ports.append(
+                    CellPort(
+                        name=spec.name,
+                        cross_section_id=spec.cross_section_id,
+                        transformation=transformation,
+                    )
+                )
+
+    def _make_virtual_instance(
+        self,
+        session: Session,
+        spec: VirtualInstanceWrite,
+        seen: dict[int, Cell | VirtualCell],
+    ) -> VirtualInstance:
+        if isinstance(spec.child, int):
+            child = session.get(
+                VirtualCell if spec.virtual_target else Cell, spec.child
+            )
+        elif isinstance(spec.child, VirtualCellWrite):
+            child = self._make_virtual_cell(session, spec.child, seen)
+        else:
+            child = self._make_cell(session, spec.child, seen)
+        if child is None:
+            raise LookupError(f"Child cell {spec.child} does not exist")
+        return VirtualInstance(
+            name=spec.name,
+            dcplx_trans=kdb.DCplxTrans.from_bytes(spec.trans),
+            a=kdb.DVector.from_bytes(spec.a),
+            b=kdb.DVector.from_bytes(spec.b),
+            na=spec.na,
+            nb=spec.nb,
+            regular_cell=child if isinstance(child, Cell) else None,
+            virtual_cell=child if isinstance(child, VirtualCell) else None,
+            info=VirtualInstanceInfo(id=None, data=deepcopy(spec.info))
+            if spec.info is not None
+            else None,
+        )
+
+    def _make_virtual_cell(
+        self,
+        session: Session,
+        data: VirtualCellWrite,
+        seen: dict[int, Cell | VirtualCell],
+    ) -> VirtualCell:
+        cached = seen.get(id(data))
+        if isinstance(cached, VirtualCell):
+            return cached
+        cell = VirtualCell(name=data.name, polygons=deepcopy(data.polygons))
+        seen[id(data)] = cell
+        self._restore_ports(session, cell, data.ports)
+        for spec in data.instances:
+            cell.instances.append(self._make_virtual_instance(session, spec, seen))
         return cell
 
 

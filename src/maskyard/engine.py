@@ -57,8 +57,7 @@ _initial_dbu: ContextVar[float] = ContextVar("initial_dbu", default=DEFAULT_DBU)
 def create_db_and_tables(*, dbu: float = DEFAULT_DBU) -> None:
     """Initialize the layout cache for the requested database unit.
 
-    Migrate a compatible older schema and rebuild the cache if its schema or DBU is
-    incompatible.
+    Rebuild the cache if its schema or DBU is incompatible.
 
     Args:
         dbu: Size of one database unit in micrometers.
@@ -128,7 +127,7 @@ def _stored_schema_version(connection: Connection, tables: set[str]) -> int | No
 
 
 def _initialize_schema(connection: Connection, *, dbu: float) -> None:
-    """Migrate or rebuild the cache to match the current schema and DBU."""
+    """Rebuild an incompatible cache to match the current schema and DBU."""
     if dbu <= 0:
         raise ValueError("DBU must be positive")
     tables = set(inspect(connection).get_table_names())
@@ -140,21 +139,9 @@ def _initialize_schema(connection: Connection, *, dbu: float) -> None:
             connection.scalar(
                 select(_config_table.c.dbu).where(_config_table.c.id == 1)
             )
-            if stored_version in (1, CURRENT_SCHEMA_VERSION)
+            if stored_version == CURRENT_SCHEMA_VERSION
             else None
         )
-        if stored_version == 1 and stored_dbu == dbu and expected_tables <= tables:
-            columns = {
-                column["name"] for column in inspect(connection).get_columns("cell")
-            }
-            if "bbox" in columns:
-                connection.exec_driver_sql("ALTER TABLE cell DROP COLUMN bbox")
-            connection.execute(
-                _config_table.update()
-                .where(_config_table.c.id == 1)
-                .values(schema_version=CURRENT_SCHEMA_VERSION)
-            )
-            stored_version = CURRENT_SCHEMA_VERSION
         if (
             stored_version != CURRENT_SCHEMA_VERSION
             or stored_dbu != dbu

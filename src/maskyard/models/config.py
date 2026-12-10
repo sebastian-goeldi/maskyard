@@ -1,7 +1,7 @@
 from sqlalchemy import CheckConstraint
 from sqlmodel import Field, SQLModel
 
-CURRENT_SCHEMA_VERSION = 3
+CURRENT_SCHEMA_VERSION = 1
 
 
 class DatabaseConfig(SQLModel, table=True):

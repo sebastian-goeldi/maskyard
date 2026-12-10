@@ -105,7 +105,7 @@ def test_outdated_cache_warns_and_is_purged(
         session.add(oas.Cell(name="stale"))
         config = session.get(DatabaseConfig, 1)
         assert config is not None
-        config.schema_version = 0
+        config.schema_version = 4
         session.commit()
     with test_engine.begin() as connection:
         connection.exec_driver_sql("CREATE TABLE stale_table (id INTEGER)")
@@ -144,14 +144,15 @@ def test_cache_without_version_column_is_purged(test_engine: Engine) -> None:
         assert config.schema_version == CURRENT_SCHEMA_VERSION
 
 
-def test_cache_before_parameter_units_is_rebuilt(test_engine: Engine) -> None:
+def test_cache_at_current_version_with_missing_table_is_rebuilt(
+    test_engine: Engine,
+) -> None:
     database.create_db_and_tables()
     with Session(test_engine) as session:
         session.add(oas.Cell(name="old"))
         session.commit()
     with test_engine.begin() as connection:
         connection.exec_driver_sql("DROP TABLE cellparameterunits")
-        connection.exec_driver_sql("UPDATE databaseconfig SET schema_version = 2")
 
     test_engine.dispose()
     with pytest.warns(RuntimeWarning, match="purging the cache"):
@@ -175,24 +176,3 @@ def test_matching_cache_keeps_existing_cells(test_engine: Engine) -> None:
     assert not caught
     with Session(test_engine) as session:
         assert len(session.exec(select(oas.Cell)).all()) == 1
-
-
-def test_bbox_column_upgrade_keeps_existing_cells(test_engine: Engine) -> None:
-    database.create_db_and_tables()
-    with Session(test_engine) as session:
-        session.add(oas.Cell(name="keep"))
-        session.commit()
-    with test_engine.begin() as connection:
-        connection.exec_driver_sql(
-            "ALTER TABLE cell ADD COLUMN bbox BLOB NOT NULL DEFAULT X'00'"
-        )
-        connection.exec_driver_sql("UPDATE databaseconfig SET schema_version = 1")
-
-    test_engine.dispose()
-    database.create_db_and_tables()
-
-    assert "bbox" not in {
-        column["name"] for column in inspect(test_engine).get_columns("cell")
-    }
-    with Session(test_engine) as session:
-        assert [cell.name for cell in session.exec(select(oas.Cell)).all()] == ["keep"]

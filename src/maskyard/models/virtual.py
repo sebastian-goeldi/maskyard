@@ -85,14 +85,6 @@ class VirtualCell(SQLModel, Transformable, table=True):
             foreign_keys="[VirtualInstance.parent_virtual_cell_id]",
         ),
     )
-    virtual_references: list[VirtualInstance] = Relationship(
-        sa_relationship=relationship(
-            "VirtualInstance",
-            back_populates="virtual_cell",
-            foreign_keys="[VirtualInstance.virtual_cell_id]",
-            cascade="all, delete",
-        ),
-    )
 
     def shapes(self, layer: Layer | kdb.LayerInfo) -> VirtualShapes:
         return VirtualShapes(self, _layer_key(layer))

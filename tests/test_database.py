@@ -176,3 +176,24 @@ def test_matching_cache_keeps_existing_cells(test_engine: Engine) -> None:
     assert not caught
     with Session(test_engine) as session:
         assert len(session.exec(select(oas.Cell)).all()) == 1
+
+
+def test_cache_without_placement_cascades_is_rebuilt(test_engine: Engine) -> None:
+    database.create_db_and_tables()
+    with Session(test_engine) as session:
+        session.add(oas.Cell(name="stale"))
+        session.commit()
+    with test_engine.begin() as connection:
+        connection.exec_driver_sql("DROP TABLE virtualinstanceinfo")
+        connection.exec_driver_sql(
+            "CREATE TABLE virtualinstanceinfo (id INTEGER PRIMARY KEY "
+            "REFERENCES virtualinstance(id), data JSON NOT NULL)"
+        )
+
+    test_engine.dispose()
+    with pytest.warns(RuntimeWarning, match="purging the cache"):
+        database.create_db_and_tables()
+
+    with Session(test_engine) as session:
+        assert session.exec(select(oas.Cell)).all() == []
+        assert session.connection().exec_driver_sql("PRAGMA foreign_keys").scalar() == 1

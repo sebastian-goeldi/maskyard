@@ -349,7 +349,9 @@ class Instance(SQLModel, Transformable, table=True):
 
 
 class InstanceInfo(InfoBase, table=True):
-    id: int | None = Field(foreign_key="instance.id", primary_key=True)
+    id: int | None = Field(
+        foreign_key="instance.id", primary_key=True, ondelete="CASCADE"
+    )
     instance: Instance = Relationship(back_populates="info")
 
 
@@ -370,26 +372,36 @@ class VirtualInstance(SQLModel, Transformable, table=True):
     na: int = 0
     nb: int = 0
 
-    cell_id: int | None = Field(default=None, foreign_key="cell.id", index=True)
-    virtual_cell_id: int | None = Field(
-        default=None, foreign_key="virtualcell.id", index=True
+    cell_id: int | None = Field(
+        default=None,
+        foreign_key="cell.id",
+        ondelete="CASCADE",
+        index=True,
     )
-    parent_cell_id: int | None = Field(default=None, foreign_key="cell.id", index=True)
+    virtual_cell_id: int | None = Field(
+        default=None,
+        foreign_key="virtualcell.id",
+        ondelete="CASCADE",
+        index=True,
+    )
+    parent_cell_id: int | None = Field(
+        default=None,
+        foreign_key="cell.id",
+        ondelete="CASCADE",
+        index=True,
+    )
     parent_virtual_cell_id: int | None = Field(
-        default=None, foreign_key="virtualcell.id", index=True
+        default=None,
+        foreign_key="virtualcell.id",
+        ondelete="CASCADE",
+        index=True,
     )
     regular_cell: Cell | None = Relationship(
-        sa_relationship=relationship(
-            "Cell",
-            back_populates="virtual_references",
-            foreign_keys="[VirtualInstance.cell_id]",
-        ),
+        sa_relationship=relationship("Cell", foreign_keys="[VirtualInstance.cell_id]"),
     )
     virtual_cell: VirtualCell | None = Relationship(
         sa_relationship=relationship(
-            "VirtualCell",
-            back_populates="virtual_references",
-            foreign_keys="[VirtualInstance.virtual_cell_id]",
+            "VirtualCell", foreign_keys="[VirtualInstance.virtual_cell_id]"
         ),
     )
     parent_cell: Cell | None = Relationship(
@@ -524,6 +536,9 @@ def _connect_precise(
 
 class VirtualInstanceInfo(InfoBase, table=True):
     id: int | None = Field(
-        default=None, foreign_key="virtualinstance.id", primary_key=True
+        default=None,
+        foreign_key="virtualinstance.id",
+        primary_key=True,
+        ondelete="CASCADE",
     )
     instance: VirtualInstance = Relationship(back_populates="info")

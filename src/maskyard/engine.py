@@ -1,45 +1,182 @@
 """Database engine and schema setup."""
 
+from collections import defaultdict
 from collections.abc import Generator
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
+from sqlite3 import Connection as SQLiteConnection
 from threading import Event, Lock, get_ident
 from warnings import warn
 
-from sqlalchemy import MetaData, event, inspect, select
+from sqlalchemy import MetaData, event, func, inspect, literal, select, union_all
 from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.orm import Session as SASession
-from sqlalchemy.orm import object_session
-from sqlmodel import Session, SQLModel, create_engine
+from sqlalchemy.orm import SessionTransaction, object_session
+from sqlalchemy.pool import SingletonThreadPool, StaticPool
+from sqlalchemy.sql.selectable import CTE
+from sqlmodel import Session, SQLModel, col, create_engine
 
 from . import models  # noqa: F401
 from .config import settings
 from .models.config import CURRENT_SCHEMA_VERSION
 
 
+def _placement_edges() -> CTE:
+    from .models.instance import Instance, VirtualInstance
+
+    return union_all(
+        select(
+            col(Instance.parent_cell_id).label("parent_id"),
+            literal(False).label("parent_virtual"),
+            col(Instance.cell_id).label("target_id"),
+            literal(False).label("target_virtual"),
+        ),
+        select(
+            func.coalesce(
+                VirtualInstance.parent_cell_id, VirtualInstance.parent_virtual_cell_id
+            ),
+            col(VirtualInstance.parent_virtual_cell_id).is_not(None),
+            func.coalesce(VirtualInstance.cell_id, VirtualInstance.virtual_cell_id),
+            col(VirtualInstance.virtual_cell_id).is_not(None),
+        ),
+    ).cte("placements")
+
+
+def _committed_ancestors(
+    connection: Connection,
+    regular_ids: set[int],
+    virtual_ids: set[int],
+) -> list[tuple[int, bool]]:
+    from .models.cell import Cell
+    from .models.virtual import VirtualCell
+
+    edges = _placement_edges()
+    roots = union_all(
+        select(col(Cell.id).label("id"), literal(False).label("virtual")).where(
+            col(Cell.id).in_(regular_ids)
+        ),
+        select(col(VirtualCell.id).label("id"), literal(True).label("virtual")).where(
+            col(VirtualCell.id).in_(virtual_ids)
+        ),
+    ).subquery()
+    ancestors = select(roots.c.id, roots.c.virtual).cte("ancestors", recursive=True)
+    ancestors = ancestors.union(
+        select(edges.c.parent_id, edges.c.parent_virtual)
+        .join(
+            ancestors,
+            (edges.c.target_id == ancestors.c.id)
+            & (edges.c.target_virtual == ancestors.c.virtual),
+        )
+        .where(edges.c.parent_id.is_not(None))
+    )
+    return [(key, virtual) for key, virtual in connection.execute(select(ancestors))]
+
+
+def _shares_sqlite_connection(engine: Engine) -> bool:
+    return engine.dialect.name == "sqlite" and isinstance(
+        engine.pool, (SingletonThreadPool, StaticPool)
+    )
+
+
+@event.listens_for(SASession, "after_begin")
+def _snapshot_shared_sqlite(
+    session: SASession,
+    transaction: SessionTransaction,
+    connection: Connection,
+) -> None:
+    """Capture the committed graph before a shared SQLite connection starts writing."""
+    if (
+        transaction.parent is not None
+        or not _shares_sqlite_connection(connection.engine)
+        or not inspect(connection).has_table("virtualinstance")
+    ):
+        return
+    edges = _placement_edges()
+    parents: dict[tuple[int, bool], list[tuple[int, bool]]] = defaultdict(list)
+    for parent, parent_virtual, target, target_virtual in connection.execute(
+        select(edges)
+    ):
+        if parent is not None and target is not None:
+            parents[target, target_virtual].append((parent, parent_virtual))
+    session.info["committed_placement_parents"] = parents
+
+
+def _snapshot_ancestors(
+    session: SASession,
+    regular_ids: set[int],
+    virtual_ids: set[int],
+) -> set[tuple[int, bool]]:
+    parents = session.info["committed_placement_parents"]
+    visited: set[tuple[int, bool]] = set()
+    pending = [(key, False) for key in regular_ids] + [
+        (key, True) for key in virtual_ids
+    ]
+    while pending:
+        cell = pending.pop()
+        if cell not in visited:
+            visited.add(cell)
+            pending.extend(parents.get(cell, ()))
+    return visited
+
+
 @event.listens_for(SASession, "before_flush", named=True)
 def _cascade_cell_deletes(session: SASession, **_event: object) -> None:
-    """Delete ancestors of removed Maskyard cells using persisted placements.
-
-    Flush placement edits before marking cells for deletion so those edits are
-    visible to the ancestor query.
-    """
-    deleted = session.deleted
-    if not deleted:
+    """Invalidate parents reached through committed placement rows."""
+    if not session.deleted:
         return
 
-    from .models.cell import Cell, ancestor_cells
+    from .models.cell import Cell
+    from .models.virtual import VirtualCell
 
-    cells = [obj for obj in deleted if isinstance(obj, Cell)]
-    if not cells:
+    regular_ids = {
+        obj.id
+        for obj in session.deleted
+        if isinstance(obj, Cell) and obj.id is not None
+    }
+    virtual_ids = {
+        obj.id
+        for obj in session.deleted
+        if isinstance(obj, VirtualCell) and obj.id is not None
+    }
+    if not regular_ids and not virtual_ids:
         return
 
-    deleted_ids = {cell.id for cell in cells}
-    for cell in cells:
-        for ancestor in ancestor_cells(session, cell):
-            if ancestor.id not in deleted_ids:
+    connection = session.connection()
+    if _shares_sqlite_connection(connection.engine):
+        ancestors = _snapshot_ancestors(session, regular_ids, virtual_ids)
+    else:
+        # Reserve the SQLite writer before reading so another writer cannot commit a
+        # placement between the committed lookup and the deletion.
+        driver = connection.connection.driver_connection
+        if isinstance(driver, SQLiteConnection) and not driver.in_transaction:
+            connection.exec_driver_sql("BEGIN IMMEDIATE")
+        with connection.engine.connect() as committed:
+            ancestors = _committed_ancestors(committed, regular_ids, virtual_ids)
+    session.info["expire_cascaded_placements"] = True
+    for cell_id, virtual in ancestors:
+        if cell_id not in (virtual_ids if virtual else regular_ids):
+            ancestor = session.get(VirtualCell if virtual else Cell, cell_id)
+            if ancestor is not None:
                 session.delete(ancestor)
-                deleted_ids.add(ancestor.id)
+
+
+@event.listens_for(SASession, "after_flush_postexec")
+def _expire_cascaded_placements(session: SASession, _context: object) -> None:
+    """Refresh loaded objects affected by database cascades on their next access."""
+    if not session.info.pop("expire_cascaded_placements", False):
+        return
+
+    from .models.cell import Cell
+    from .models.instance import Instance, VirtualInstance
+    from .models.virtual import VirtualCell
+
+    for obj in list(session.identity_map.values()):
+        if isinstance(obj, Cell):
+            session.expire(obj, ["instances", "virtual_instances"])
+        elif isinstance(obj, VirtualCell):
+            session.expire(obj, ["instances"])
+        elif isinstance(obj, (Instance, VirtualInstance)):
+            session.expire(obj)
 
 
 engine = create_engine(settings.database_url)
@@ -77,10 +214,22 @@ def create_db_and_tables(*, dbu: float = DEFAULT_DBU) -> None:
         _initial_dbu.reset(token)
 
 
+def _enable_sqlite_foreign_keys(dbapi_connection: object, _record: object) -> None:
+    if isinstance(dbapi_connection, SQLiteConnection):
+        autocommit = dbapi_connection.autocommit
+        dbapi_connection.autocommit = True
+        try:
+            dbapi_connection.execute("PRAGMA foreign_keys = ON")
+        finally:
+            dbapi_connection.autocommit = autocommit
+
+
 def _register_engine(cache_engine: Engine) -> None:
     """Register schema initialization and disposal hooks once per engine."""
     with _registration_lock:
         if not event.contains(cache_engine, "engine_connect", _on_engine_connect):
+            if cache_engine.dialect.name == "sqlite":
+                event.listen(cache_engine, "connect", _enable_sqlite_foreign_keys)
             event.listen(cache_engine, "engine_connect", _on_engine_connect)
             event.listen(cache_engine, "engine_disposed", _on_engine_disposed)
 
@@ -126,6 +275,22 @@ def _stored_schema_version(connection: Connection, tables: set[str]) -> int | No
     )
 
 
+def _placement_cascades_match(connection: Connection) -> bool:
+    """Reject caches created before placement rows had database cascades."""
+    inspector = inspect(connection)
+    for name in ("virtualinstance", "instanceinfo", "virtualinstanceinfo"):
+        expected = SQLModel.metadata.tables[name].foreign_keys
+        cascading = {
+            column
+            for fk in inspector.get_foreign_keys(name)
+            if fk.get("options", {}).get("ondelete") == "CASCADE"
+            for column in fk["constrained_columns"]
+        }
+        if cascading != {fk.parent.name for fk in expected if fk.ondelete == "CASCADE"}:
+            return False
+    return True
+
+
 def _initialize_schema(connection: Connection, *, dbu: float) -> None:
     """Rebuild an incompatible cache to match the current schema and DBU."""
     if dbu <= 0:
@@ -146,6 +311,7 @@ def _initialize_schema(connection: Connection, *, dbu: float) -> None:
             stored_version != CURRENT_SCHEMA_VERSION
             or stored_dbu != dbu
             or not expected_tables <= tables
+            or not _placement_cascades_match(connection)
         ):
             warn(
                 "Incompatible database cache configuration "

@@ -84,14 +84,6 @@ class Cell(SQLModel, Transformable, table=True):
             cascade="all, delete-orphan",
         )
     )
-    virtual_references: list[VirtualInstance] = Relationship(
-        sa_relationship=relationship(
-            "VirtualInstance",
-            back_populates="regular_cell",
-            foreign_keys="[VirtualInstance.cell_id]",
-            cascade="all, delete",
-        )
-    )
     ports: list[CellPort] = Relationship(
         sa_relationship=relationship(
             "CellPort", back_populates="cell", cascade="all, delete-orphan"

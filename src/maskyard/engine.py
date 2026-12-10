@@ -120,6 +120,15 @@ def _snapshot_ancestors(
 
 
 @event.listens_for(SASession, "before_flush", named=True)
+def _validate_virtual_arrays(session: SASession, **_event: object) -> None:
+    from .models.instance import VirtualInstance
+
+    for obj in session.new | session.dirty:
+        if isinstance(obj, VirtualInstance):
+            obj.array_vectors()
+
+
+@event.listens_for(SASession, "before_flush", named=True)
 def _cascade_cell_deletes(session: SASession, **_event: object) -> None:
     """Invalidate parents reached through committed placement rows."""
     if not session.deleted:
@@ -275,9 +284,13 @@ def _stored_schema_version(connection: Connection, tables: set[str]) -> int | No
     )
 
 
-def _placement_cascades_match(connection: Connection) -> bool:
-    """Reject caches created before placement rows had database cascades."""
+def _virtual_schema_matches(connection: Connection) -> bool:
+    """Check the virtual materialization columns and placement cascades."""
     inspector = inspect(connection)
+    for name in ("cell", "instance"):
+        stored_columns = {column["name"] for column in inspector.get_columns(name)}
+        if stored_columns != set(SQLModel.metadata.tables[name].columns.keys()):
+            return False
     for name in ("virtualinstance", "instanceinfo", "virtualinstanceinfo"):
         expected = SQLModel.metadata.tables[name].foreign_keys
         cascading = {
@@ -311,7 +324,7 @@ def _initialize_schema(connection: Connection, *, dbu: float) -> None:
             stored_version != CURRENT_SCHEMA_VERSION
             or stored_dbu != dbu
             or not expected_tables <= tables
-            or not _placement_cascades_match(connection)
+            or not _virtual_schema_matches(connection)
         ):
             warn(
                 "Incompatible database cache configuration "

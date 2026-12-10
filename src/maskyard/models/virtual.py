@@ -137,6 +137,8 @@ class VirtualCell(SQLModel, Transformable, table=True):
 
     def transform(self, trans: kdb.Trans | kdb.DCplxTrans) -> Self:
         trans = _as_double(trans)
+        for instance in self.instances:
+            instance.array_vectors(trans)
         self.polygons = {
             key: [
                 poly.transformed(trans).to_bytes().hex()
@@ -176,9 +178,7 @@ def make_virtual_instance(
     na: int,
     nb: int,
 ) -> VirtualInstance:
-    if na < 0 or nb < 0 or bool(na) != bool(nb):
-        raise ValueError("Array counts must both be positive or both be zero")
-    return VirtualInstance(
+    instance = VirtualInstance(
         name=name,
         dcplx_trans=trans.dup() if trans is not None else kdb.DCplxTrans(),
         a=a.dup() if a is not None else kdb.DVector(),
@@ -188,6 +188,8 @@ def make_virtual_instance(
         regular_cell=cell if isinstance(cell, Cell) else None,
         virtual_cell=cell if isinstance(cell, VirtualCell) else None,
     )
+    instance.array_vectors()
+    return instance
 
 
 def _as_double(trans: kdb.Trans | kdb.DCplxTrans) -> kdb.DCplxTrans:
@@ -249,6 +251,8 @@ def _check_acyclic(
         return
     active.add(key)
     for instance in _source_instances(cell):
+        if isinstance(instance, VirtualInstance):
+            instance.array_vectors()
         _check_acyclic(instance.cell, active, checked)
     active.remove(key)
     checked.add(key)
@@ -307,6 +311,7 @@ def _collect_shapes(
 
 def _flat_cell(source: Cell | VirtualCell, delta: kdb.DCplxTrans) -> Cell:
     child = create_cell(f"v_{uuid4().hex[:24]}", persist=False)
+    child.virtual_delta = delta.dup()
     regions: dict[tuple[int, int], kdb.Region] = defaultdict(kdb.Region)
     texts: dict[tuple[int, int], list[kdb.Text]] = defaultdict(list)
     _collect_shapes(source, delta, regions, texts)
@@ -326,36 +331,6 @@ def _flat_cell(source: Cell | VirtualCell, delta: kdb.DCplxTrans) -> Cell:
     return child
 
 
-@dataclass
-class _Placement:
-    transform: kdb.DCplxTrans
-    a: kdb.Vector
-    b: kdb.Vector
-    na: int
-    nb: int
-
-
-def _placements(instance: VirtualInstance) -> Iterator[_Placement]:
-    dbu = settings.dbu
-    a, b = instance.a.to_itype(dbu), instance.b.to_itype(dbu)
-    for exact, snapped, count in (
-        (instance.a, a, instance.na),
-        (instance.b, b, instance.nb),
-    ):
-        diff = exact - snapped.to_dtype(dbu)
-        if count > 1 and max(abs(diff.x), abs(diff.y)) > dbu * 1e-8:
-            for offset in _offsets(instance):
-                yield _Placement(
-                    kdb.DCplxTrans(offset) * instance.dcplx_trans,
-                    kdb.Vector(),
-                    kdb.Vector(),
-                    0,
-                    0,
-                )
-            return
-    yield _Placement(instance.dcplx_trans, a, b, instance.na, instance.nb)
-
-
 def _same_transform(left: kdb.DCplxTrans, right: kdb.DCplxTrans) -> bool:
     distance = left.disp - right.disp
     angle_error = (left.angle - right.angle + 180) % 360 - 180
@@ -367,14 +342,16 @@ def _same_transform(left: kdb.DCplxTrans, right: kdb.DCplxTrans) -> bool:
     )
 
 
-def _generated(source: VirtualInstance) -> list[Instance]:
+def _generated(source: VirtualInstance) -> Instance | None:
+    row = source.instance
     session = object_session(source)
-    return [
-        row
-        for row in source.instances
-        if not inspect(row).was_deleted
+    if (
+        row is not None
+        and not inspect(row).was_deleted
         and (session is None or row not in session.deleted)
-    ]
+    ):
+        return row
+    return None
 
 
 def validate_virtual_instances(root: Cell) -> None:
@@ -386,29 +363,23 @@ def validate_virtual_instances(root: Cell) -> None:
             return
         visited.add(id(cell))
         for source in cell.virtual_instances:
-            generated = _generated(source)
-            if not generated:
+            row = _generated(source)
+            if row is None:
                 continue
-            expected = list(_placements(source))
-            actual = {row.virtual_element: row for row in generated}
-            mismatch = set(actual) != set(range(len(expected)))
-            for element, placement in enumerate(expected):
-                row = actual.get(element)
-                if (
-                    row is None
-                    or row.virtual_delta is None
-                    or not _same_transform(
-                        row.dcplx_trans * row.virtual_delta, placement.transform
-                    )
-                    or (row.a, row.b, row.na, row.nb)
-                    != (placement.a, placement.b, placement.na, placement.nb)
-                ):
-                    mismatch = True
-                    break
-            if mismatch:
+            a, b = source.array_vectors()
+            # If the source already points to this regular cell, its local
+            # geometry includes any delta from an earlier materialization.
+            delta = row.cell.virtual_delta if row.cell is not source.cell else None
+            actual = row.dcplx_trans if delta is None else row.dcplx_trans * delta
+            if not _same_transform(actual, source.dcplx_trans) or (
+                row.a,
+                row.b,
+                row.na,
+                row.nb,
+            ) != (a, b, source.na, source.nb):
                 warn(
-                    f"Virtual instance {source.id} disagrees with generated instances "
-                    f"{[row.id for row in generated]} in {cell.name!r}",
+                    f"Virtual instance {source.id} disagrees with generated instance "
+                    f"{row.id} in {cell.name!r}",
                     RuntimeWarning,
                     stacklevel=3,
                 )
@@ -435,36 +406,31 @@ def materialize_virtual_instances(root: Cell) -> list[Instance]:
             if _generated(source):
                 continue
             target = source.cell
-            for element, placement in enumerate(_placements(source)):
-                precise = placement.transform
-                base = kdb.ICplxTrans(precise, settings.dbu).s_trans()
-                delta = _as_double(base).inverted() * precise
-                if isinstance(target, Cell) and _same_transform(
-                    delta, kdb.DCplxTrans()
-                ):
-                    delta = kdb.DCplxTrans()
-                    child = target
-                    visit(child)
-                else:
-                    key = id(target), delta.to_bytes()
-                    if key not in variants:
-                        variants[key] = _flat_cell(target, delta)
-                    child = variants[key]
-                row = cell.add_instance(
-                    child,
-                    name=source.name,
-                    trans=base,
-                    a=placement.a,
-                    b=placement.b,
-                    na=placement.na,
-                    nb=placement.nb,
-                )
-                row.virtual_instance = source
-                row.virtual_delta = delta
-                row.virtual_element = element
-                if source.info is not None:
-                    row.info = InstanceInfo(id=None, data=deepcopy(source.info.data))
-                created.append(row)
+            a, b = source.array_vectors()
+            precise = source.dcplx_trans
+            base = kdb.ICplxTrans(precise, settings.dbu).s_trans()
+            delta = _as_double(base).inverted() * precise
+            if isinstance(target, Cell) and _same_transform(delta, kdb.DCplxTrans()):
+                child = target
+                visit(child)
+            else:
+                key = id(target), delta.to_bytes()
+                if key not in variants:
+                    variants[key] = _flat_cell(target, delta)
+                child = variants[key]
+            row = cell.add_instance(
+                child,
+                name=source.name,
+                trans=base,
+                a=a,
+                b=b,
+                na=source.na,
+                nb=source.nb,
+            )
+            row.virtual_instance = source
+            if source.info is not None:
+                row.info = InstanceInfo(id=None, data=deepcopy(source.info.data))
+            created.append(row)
 
     with session.no_autoflush if session is not None else nullcontext():
         _check_acyclic(root, set(), set())

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Self, overload
 
-from sqlalchemy import CheckConstraint, Index
+from sqlalchemy import CheckConstraint
 from sqlalchemy.orm import relationship
 from sqlmodel import Field, Relationship, SQLModel
 from sqlmodel.main import SQLModelConfig
@@ -23,14 +23,6 @@ if TYPE_CHECKING:
 
 
 class Instance(SQLModel, Transformable, table=True):
-    __table_args__ = (
-        Index(
-            "uq_instance_virtual_element",
-            "virtual_instance_id",
-            "virtual_element",
-            unique=True,
-        ),
-    )
     model_config = SQLModelConfig(arbitrary_types_allowed=True)
 
     id: int | None = Field(default=None, primary_key=True)
@@ -38,14 +30,13 @@ class Instance(SQLModel, Transformable, table=True):
     cplx_trans: kdb.ICplxTrans = Field(sa_type=InstanceTrans)
 
     virtual_instance_id: int | None = Field(
-        default=None, foreign_key="virtualinstance.id", ondelete="SET NULL"
+        default=None,
+        foreign_key="virtualinstance.id",
+        ondelete="SET NULL",
+        unique=True,
     )
-    virtual_delta: kdb.DCplxTrans | None = Field(
-        default=None, sa_type=VirtualInstanceTrans
-    )
-    virtual_element: int | None = None
     virtual_instance: VirtualInstance | None = Relationship(
-        sa_relationship=relationship("VirtualInstance", back_populates="instances")
+        sa_relationship=relationship("VirtualInstance", back_populates="instance")
     )
 
     a: kdb.Vector = Field(default=kdb.Vector(), sa_type=Vector)
@@ -418,8 +409,10 @@ class VirtualInstance(SQLModel, Transformable, table=True):
             foreign_keys="[VirtualInstance.parent_virtual_cell_id]",
         ),
     )
-    instances: list[Instance] = Relationship(
-        sa_relationship=relationship("Instance", back_populates="virtual_instance")
+    instance: Instance | None = Relationship(
+        sa_relationship=relationship(
+            "Instance", back_populates="virtual_instance", uselist=False
+        )
     )
     info: VirtualInstanceInfo = Relationship(
         back_populates="instance", cascade_delete=True
@@ -471,12 +464,25 @@ class VirtualInstance(SQLModel, Transformable, table=True):
     def bbox(self, layer: Layer | kdb.LayerInfo | None = None) -> kdb.Box:
         return self.dbbox(layer).to_itype(settings.dbu)
 
+    def array_vectors(
+        self,
+        trans: kdb.Trans | kdb.DCplxTrans | None = None,
+    ) -> tuple[kdb.Vector, kdb.Vector]:
+        """Return the array pitches in DBU, rejecting fractional steps."""
+        if isinstance(trans, kdb.Trans):
+            trans = kdb.DCplxTrans(trans.to_dtype(settings.dbu))
+        a, b = (
+            (trans * self.a, trans * self.b) if trans is not None else (self.a, self.b)
+        )
+        return _grid_array_vectors(a, b, self.na, self.nb)
+
     def transform(self, trans: kdb.Trans | kdb.DCplxTrans) -> Self:
         if isinstance(trans, kdb.Trans):
             trans = kdb.DCplxTrans(trans.to_dtype(settings.dbu))
+        a, b = trans * self.a, trans * self.b
+        _grid_array_vectors(a, b, self.na, self.nb)
         self.dcplx_trans = trans * self.dcplx_trans
-        self.a = trans * self.a
-        self.b = trans * self.b
+        self.a, self.b = a, b
         return self
 
     def get_port(self, name: str, ia: int = 0, ib: int = 0) -> InstancePort:
@@ -498,6 +504,26 @@ class VirtualInstance(SQLModel, Transformable, table=True):
             self, port, other, other_port_name, mirror, use_mirror, use_angle
         )
         return self
+
+
+def _grid_array_vectors(
+    a: kdb.DVector,
+    b: kdb.DVector,
+    na: int,
+    nb: int,
+) -> tuple[kdb.Vector, kdb.Vector]:
+    if na < 0 or nb < 0 or bool(na) != bool(nb):
+        raise ValueError("Array counts must both be positive or both be zero")
+    if not na:
+        return kdb.Vector(), kdb.Vector()
+    dbu = settings.dbu
+    a_grid, b_grid = a.to_itype(dbu), b.to_itype(dbu)
+    for exact, grid in ((a, a_grid), (b, b_grid)):
+        error = exact - grid.to_dtype(dbu)
+        tolerance = dbu * 1e-8
+        if not (abs(error.x) <= tolerance and abs(error.y) <= tolerance):
+            raise ValueError(f"Virtual array pitch {exact} must be on the DBU grid")
+    return a_grid, b_grid
 
 
 def _connect_precise(

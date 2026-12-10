@@ -47,8 +47,6 @@ class InstanceWrite:
     na: int = 0
     nb: int = 0
     virtual_source: int | None = None
-    virtual_delta: bytes | None = None
-    virtual_element: int | None = None
     info: dict[str, JSONSerializable] | None = None
 
 
@@ -97,6 +95,7 @@ class CellWrite:
     parameter_units: dict[str, str] = field(default_factory=dict)
 
     virtual_instances: tuple[VirtualInstanceWrite, ...] = ()
+    virtual_delta: bytes | None = None
 
     @classmethod
     def from_cell(cls, cell: Cell) -> CellWrite:
@@ -164,12 +163,6 @@ class CellWrite:
                         if instance.virtual_instance is not None
                         else None
                     ),
-                    virtual_delta=(
-                        instance.virtual_delta.to_bytes()
-                        if instance.virtual_delta is not None
-                        else None
-                    ),
-                    virtual_element=instance.virtual_element,
                     info=deepcopy(instance.info.data)
                     if instance.info is not None
                     else None,
@@ -178,6 +171,11 @@ class CellWrite:
         result = cls(
             name=cell.name,
             geometry=geometry,
+            virtual_delta=(
+                cell.virtual_delta.to_bytes()
+                if cell.virtual_delta is not None
+                else None
+            ),
             info=deepcopy(cell.info.data),
             settings=deepcopy(cell.parameters.data),
             instances=tuple(instances),
@@ -415,6 +413,11 @@ class CellWriter:
             name=data.name,
             pcell_id=data.pcell_id,
             hashkey=data.hashkey,
+            virtual_delta=(
+                kdb.DCplxTrans.from_bytes(data.virtual_delta)
+                if data.virtual_delta is not None
+                else None
+            ),
         )
         cell.geometry = Geometry(id=None, layout=layout)
         cell.info = CellInfo(id=None, data=deepcopy(data.info))
@@ -467,12 +470,6 @@ class CellWriter:
                         if spec.virtual_source is not None
                         else None
                     ),
-                    virtual_delta=(
-                        kdb.DCplxTrans.from_bytes(spec.virtual_delta)
-                        if spec.virtual_delta is not None
-                        else None
-                    ),
-                    virtual_element=spec.virtual_element,
                     info=InstanceInfo(id=None, data=deepcopy(spec.info))
                     if spec.info is not None
                     else None,

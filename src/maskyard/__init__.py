@@ -7,7 +7,7 @@ from .models.cell import Cell, VirtualCell, create_virtual_cell
 from .models.cross_section import SymmetricCrossSection
 from .models.enclosure import Enclosure
 from .models.instance import Instance, VirtualInstance
-from .models.layer import Layer
+from .models.layer import Layer, LayerSpec
 from .models.pdk import Pdk, get_or_create_pdk
 from .models.port import CellPort, InstancePort
 from .writer import (
@@ -29,6 +29,7 @@ __all__ = [
     "InstancePort",
     "InstanceWrite",
     "Layer",
+    "LayerSpec",
     "Pdk",
     "PortWrite",
     "SymmetricCrossSection",

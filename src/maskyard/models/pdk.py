@@ -14,6 +14,7 @@ from types import FunctionType, UnionType
 from typing import (
     TYPE_CHECKING,
     Annotated,
+    Any,
     Literal,
     TypeAliasType,
     TypedDict,
@@ -24,8 +25,10 @@ from typing import (
     overload,
 )
 
+import klayout.db as kdb
 from annotated_types import Unit
 from cachetools.keys import hashkey
+from pydantic import PrivateAttr
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import relationship
@@ -46,6 +49,7 @@ from .cell import Cell, automatic_cell_name
 from .cell import create_cell as _create_cell
 from .cross_section import SymmetricCrossSection
 from .dependency import Dependency
+from .layer import LayerPair, LayerSpec, _LayerMap
 from .pcell import PCell
 
 if TYPE_CHECKING:
@@ -66,18 +70,23 @@ class _PCellOptions(TypedDict, total=False):
     use_writer: bool
 
 
-def _parameter_units(
-    function: Callable[..., Cell], signature: inspect.Signature
-) -> dict[str, str]:
-    """Read unit labels and type names for the PCell's callable parameters."""
+def _parameter_hints(
+    function: Callable[..., Cell], *, include_extras: bool = False
+) -> dict[str, Any]:
     source = inspect.unwrap(function)
     if isinstance(source, functools.partial):
         source = inspect.unwrap(source.func)
     try:
-        hints = get_type_hints(source, include_extras=True)
+        return get_type_hints(source, include_extras=include_extras)
     except (NameError, TypeError):
-        hints = {}
+        return {}
 
+
+def _parameter_units(
+    function: Callable[..., Cell], signature: inspect.Signature
+) -> dict[str, str]:
+    """Read unit labels and type names for the PCell's callable parameters."""
+    hints = _parameter_hints(function, include_extras=True)
     units: dict[str, str] = {}
     for name, parameter in signature.parameters.items():
         annotation = hints.get(name, parameter.annotation)
@@ -198,6 +207,10 @@ class RemotePCell[**PCellParams]:
                     del self._cache[key]
                 else:
                     return ref
+            # KLayout's LayerInfo needs a serializer to cross a Ray process boundary.
+            ray.util.register_serializer(
+                kdb.LayerInfo, serializer=str, deserializer=kdb.LayerInfo.from_string
+            )
             ref = ray.remote(_run_remote_pcell).remote(
                 self.__wrapped__,
                 self._pdk_name,
@@ -242,6 +255,25 @@ class Pdk(SQLModel, table=True):
     cells: list[Cell] = Relationship(
         sa_relationship=relationship("Cell", back_populates="pdk")
     )
+
+    _layers: _LayerMap | None = PrivateAttr(default=None)
+
+    def __init__(
+        self, *, layers: Mapping[str, LayerPair] | None = None, **data: Any
+    ) -> None:
+        super().__init__(**data)
+        self._layers = _LayerMap(layers)
+
+    @property
+    def _layer_map(self) -> _LayerMap:
+        # SQLAlchemy loads stored PDK rows without calling __init__.
+        if self.__pydantic_private__ is None:
+            return _LayerMap()
+        return self._layers or _LayerMap()
+
+    def layer(self, value: LayerSpec) -> kdb.LayerInfo:
+        """Resolve a PDK layer name, a numeric pair, or KLayout layer information."""
+        return self._layer_map.resolve(value)
 
     @overload
     def pcell[**P](
@@ -300,6 +332,7 @@ class Pdk(SQLModel, table=True):
         """Register a PCell function and reuse cells for matching inputs.
 
         PCell source changes invalidate the corresponding dependency registration.
+        Parameters annotated with ``LayerSpec`` are keyed by their resolved layer pair.
 
         Args:
             function: PCell function to decorate directly. Omit it to configure a
@@ -381,13 +414,13 @@ class Pdk(SQLModel, table=True):
                     )
                 ).one()
 
-            try:
-                hints = get_type_hints(pcell_function)
-            except (NameError, TypeError):
-                hints = {}
-            serializers: _SerializerMap | None = type_hints_serializer
-            if serializers is None:
-                serializers = {SymmetricCrossSection: kcl_cross_section_serializer()}
+            hints = _parameter_hints(pcell_function)
+            serializers = (
+                {SymmetricCrossSection: kcl_cross_section_serializer()}
+                if type_hints_serializer is None
+                else dict(type_hints_serializer)
+            )
+            serializers.setdefault(LayerSpec, self._layer_map.key)
             make_key = get_keys_function(
                 hints=hints,
                 drop_args=drop_params,
@@ -407,7 +440,7 @@ class Pdk(SQLModel, table=True):
                     make_key,
                     tuple(drop_params),
                     tuple(type_serializers),
-                    type_hints_serializer,
+                    serializers,
                 )
             cache: dict[tuple[object, Hashable], int] = {}
             lock = RLock()

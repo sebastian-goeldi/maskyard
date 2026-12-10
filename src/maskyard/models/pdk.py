@@ -32,6 +32,7 @@ from sqlalchemy.orm import relationship
 from sqlmodel import Field, Relationship, Session, SQLModel, select
 
 from ..engine import get_context_session, get_session
+from ..materialization import validate_virtual_instances
 from ..pcell_cache import generation_lock, identity, serialize_hashkey
 from ..serialization import (
     _TO_HASHABLE,
@@ -46,7 +47,6 @@ from .cell import create_cell as _create_cell
 from .cross_section import SymmetricCrossSection
 from .dependency import Dependency
 from .pcell import PCell
-from .virtual import validate_virtual_instances
 
 if TYPE_CHECKING:
     from collections.abc import Hashable, Mapping, Sequence

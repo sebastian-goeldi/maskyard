@@ -8,8 +8,8 @@ from sqlalchemy.exc import IntegrityError
 
 import maskyard as my
 from maskyard import engine as database
+from maskyard.materialization import validate_virtual_instances
 from maskyard.models.cell import create_cell
-from maskyard.models.virtual import validate_virtual_instances
 
 LAYER = my.kdb.LayerInfo(1, 0)
 

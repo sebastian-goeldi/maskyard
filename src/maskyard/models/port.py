@@ -15,9 +15,8 @@ from .transformable import Transformable
 
 if TYPE_CHECKING:
     from ..typing import Angle
-    from .cell import Cell
+    from .cell import Cell, VirtualCell
     from .instance import Instance, VirtualInstance
-    from .virtual import VirtualCell
 
 
 class Port(ABC):

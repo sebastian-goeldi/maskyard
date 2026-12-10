@@ -17,9 +17,8 @@ from .transformable import Transformable
 from .vector import DoubleVector, Vector
 
 if TYPE_CHECKING:
-    from .cell import Cell
+    from .cell import Cell, VirtualCell
     from .layer import Layer
-    from .virtual import VirtualCell
 
 
 class Instance(SQLModel, Transformable, table=True):
@@ -449,7 +448,7 @@ class VirtualInstance(SQLModel, Transformable, table=True):
         self.dcplx_trans = trans
 
     def dbbox(self, layer: Layer | kdb.LayerInfo | None = None) -> kdb.DBox:
-        from .virtual import source_bounds
+        from .cell import source_bounds
 
         box = source_bounds(self.cell, layer).transformed(self.dcplx_trans)
         a = self.a * max(0, self.na - 1)
@@ -504,6 +503,32 @@ class VirtualInstance(SQLModel, Transformable, table=True):
             self, port, other, other_port_name, mirror, use_mirror, use_angle
         )
         return self
+
+
+def make_virtual_instance(
+    cell: Cell | VirtualCell,
+    *,
+    name: str | None,
+    trans: kdb.DCplxTrans | None,
+    a: kdb.DVector | None,
+    b: kdb.DVector | None,
+    na: int,
+    nb: int,
+) -> VirtualInstance:
+    from .cell import Cell, VirtualCell
+
+    instance = VirtualInstance(
+        name=name,
+        dcplx_trans=trans.dup() if trans is not None else kdb.DCplxTrans(),
+        a=a.dup() if a is not None else kdb.DVector(),
+        b=b.dup() if b is not None else kdb.DVector(),
+        na=na,
+        nb=nb,
+        regular_cell=cell if isinstance(cell, Cell) else None,
+        virtual_cell=cell if isinstance(cell, VirtualCell) else None,
+    )
+    instance.array_vectors()
+    return instance
 
 
 def _grid_array_vectors(

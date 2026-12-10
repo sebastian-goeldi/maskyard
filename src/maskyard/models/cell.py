@@ -18,22 +18,21 @@ from ..engine import get_context_session, get_session
 from ..serialization import CellNameError
 from ..typing import JSONSerializable  # noqa: TC001 - SQLModel resolves field types.
 from .cross_section import SymmetricCrossSection
-from .geometry import Geometry
-from .instance import Instance, VirtualInstance
+from .geometry import Geometry, VirtualShapes
+from .instance import Instance, VirtualInstance, make_virtual_instance
 from .layer import Layer
-from .port import CellPort, Port
-from .trans import VirtualInstanceTrans
+from .port import CellPort, Port, VirtualCellPort
+from .trans import VirtualInstanceTrans, as_double_transform
 from .transformable import Transformable
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Iterable, Iterator
 
     from sqlalchemy.engine import Row
     from sqlalchemy.orm import Session
 
     from .pcell import PCell
     from .pdk import Pdk
-    from .virtual import VirtualCell
 
 automatic_cell_name: ContextVar[str | None] = ContextVar[str | None](
     "automatic_cell_name", default=None
@@ -344,8 +343,6 @@ class Cell(SQLModel, Transformable, table=True):
         na: int = 0,
         nb: int = 0,
     ) -> VirtualInstance:
-        from .virtual import make_virtual_instance
-
         instance = make_virtual_instance(
             cell, name=name, trans=trans, a=a, b=b, na=na, nb=nb
         )
@@ -354,7 +351,7 @@ class Cell(SQLModel, Transformable, table=True):
 
     def materialize_virtual_instances(self) -> list[Instance]:
         """Stage regular instances for the pending placements in this hierarchy."""
-        from .virtual import materialize_virtual_instances
+        from ..materialization import materialize_virtual_instances
 
         return materialize_virtual_instances(self)
 
@@ -665,6 +662,93 @@ class Cell(SQLModel, Transformable, table=True):
         ly.write(str(path))
 
 
+class VirtualCell(SQLModel, Transformable, table=True):
+    id: int | None = Field(default=None, primary_key=True)
+    name: str
+    polygons: dict[str, list[str]] = Field(default_factory=dict, sa_type=JSON)
+    ports: list[VirtualCellPort] = Relationship(
+        sa_relationship=relationship(
+            "VirtualCellPort", back_populates="cell", cascade="all, delete-orphan"
+        )
+    )
+    instances: list[VirtualInstance] = Relationship(
+        sa_relationship=relationship(
+            "VirtualInstance",
+            back_populates="parent_virtual_cell",
+            cascade="all, delete-orphan",
+            foreign_keys="[VirtualInstance.parent_virtual_cell_id]",
+        ),
+    )
+
+    def shapes(self, layer: Layer | kdb.LayerInfo) -> VirtualShapes:
+        return VirtualShapes(self, _layer_key(layer))
+
+    def add_instance(
+        self,
+        cell: Cell | VirtualCell,
+        *,
+        name: str | None = None,
+        trans: kdb.DCplxTrans | None = None,
+        a: kdb.DVector | None = None,
+        b: kdb.DVector | None = None,
+        na: int = 0,
+        nb: int = 0,
+    ) -> VirtualInstance:
+        instance = make_virtual_instance(
+            cell, name=name, trans=trans, a=a, b=b, na=na, nb=nb
+        )
+        self.instances.append(instance)
+        return instance
+
+    def attach_port(
+        self,
+        name: str,
+        cross_section: SymmetricCrossSection,
+        *,
+        trans: kdb.Trans | kdb.DCplxTrans = kdb.Trans.R0,
+    ) -> VirtualCellPort:
+        port = VirtualCellPort(
+            name=name,
+            cross_section=cross_section,
+            transformation=as_double_transform(trans),
+        )
+        self.ports.append(port)
+        return port
+
+    def get_port(self, name: str) -> VirtualCellPort:
+        matches = [port for port in self.ports if port.name == name]
+        if not matches:
+            raise NoResultFound(f"Port {name!r} does not exist on {self.name!r}")
+        if len(matches) > 1:
+            raise MultipleResultsFound(
+                f"Multiple ports named {name!r} on {self.name!r}"
+            )
+        return matches[0]
+
+    def dbbox(self, layer: Layer | kdb.LayerInfo | None = None) -> kdb.DBox:
+        return source_bounds(self, layer)
+
+    def bbox(self, layer: Layer | kdb.LayerInfo | None = None) -> kdb.Box:
+        return self.dbbox(layer).to_itype(settings.dbu)
+
+    def transform(self, trans: kdb.Trans | kdb.DCplxTrans) -> Self:
+        trans = as_double_transform(trans)
+        for instance in self.instances:
+            instance.array_vectors(trans)
+        self.polygons = {
+            key: [
+                poly.transformed(trans).to_bytes().hex()
+                for poly in VirtualShapes(self, key)
+            ]
+            for key in self.polygons
+        }
+        for port in self.ports:
+            port.transform(trans)
+        for instance in self.instances:
+            instance.transform(trans)
+        return self
+
+
 class CellInfo(SQLModel, table=True):
     id: int | None = Field(foreign_key="cell.id", primary_key=True)
     cell: Cell = Relationship(back_populates="info")
@@ -782,6 +866,68 @@ def create_cell(
     if persist:
         get_session().add(cell)
     return cell
+
+
+def create_virtual_cell(
+    name: str | None = None, *, persist: bool = True
+) -> VirtualCell:
+    """Create a virtual cell and optionally attach it to the current session."""
+    if name is None:
+        name = automatic_cell_name.get()
+        if name is None:
+            raise ValueError("A virtual cell requires a name")
+        automatic_cell_name.set(None)
+    cell = VirtualCell(name=name)
+    if persist:
+        get_session().add(cell)
+    return cell
+
+
+def _layer_key(layer: Layer | kdb.LayerInfo) -> str:
+    return f"{layer.layer}/{layer.datatype}"
+
+
+def iter_source_instances(
+    cell: Cell | VirtualCell,
+) -> Iterator[Instance | VirtualInstance]:
+    if isinstance(cell, Cell):
+        yield from (inst for inst in cell.instances if inst.virtual_instance is None)
+        yield from cell.virtual_instances
+    else:
+        yield from cell.instances
+
+
+def source_bounds(
+    cell: Cell | VirtualCell,
+    layer: Layer | kdb.LayerInfo | None,
+) -> kdb.DBox:
+    """Bound source geometry and pending placements in micrometers."""
+    box = kdb.DBox()
+    if isinstance(cell, VirtualCell):
+        keys = cell.polygons if layer is None else [_layer_key(layer)]
+        for key in keys:
+            for polygon in VirtualShapes(cell, key):
+                box += polygon.bbox()
+    elif cell.geometry is not None:
+        geometry = cell.geometry
+        if layer is None:
+            box = geometry.kdb_cell.dbbox()
+        else:
+            index = geometry.layout.find_layer(layer.layer, layer.datatype)
+            if index is not None:
+                box = geometry.kdb_cell.dbbox(index)
+    for instance in iter_source_instances(cell):
+        if isinstance(instance, VirtualInstance):
+            box += instance.dbbox(layer)
+        else:
+            child = source_bounds(instance.cell, layer).transformed(
+                instance.dcplx_trans
+            )
+            a = instance.a.to_dtype(settings.dbu) * max(0, instance.na - 1)
+            b = instance.b.to_dtype(settings.dbu) * max(0, instance.nb - 1)
+            box += child + child.moved(a.x, a.y) + child.moved(b.x, b.y)
+            box += child.moved(a.x + b.x, a.y + b.y)
+    return box
 
 
 def flatten_inst_into(

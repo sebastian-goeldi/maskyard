@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 from enum import StrEnum
 from typing import TYPE_CHECKING
 
@@ -13,7 +14,9 @@ from .. import kdb
 from ..config import settings
 
 if TYPE_CHECKING:
-    from .cell import Cell
+    from collections.abc import Iterator
+
+    from .cell import Cell, VirtualCell
 
 
 class Format(StrEnum):
@@ -99,3 +102,36 @@ class Geometry(SQLModel, table=True):
     def kdb_cell(self) -> kdb.Cell:
         """Return the top cell from the current layout."""
         return self.layout.cell("TOP")
+
+
+@dataclass
+class VirtualShapes:
+    """An editable view of the polygons on one virtual layer."""
+
+    cell: VirtualCell
+    layer: str
+
+    def insert(
+        self, shape: kdb.DBox | kdb.DPolygon | kdb.DSimplePolygon | kdb.DPath
+    ) -> None:
+        if isinstance(shape, kdb.DPath):
+            shape = shape.polygon()
+        polygon = shape if isinstance(shape, kdb.DPolygon) else kdb.DPolygon(shape)
+        encoded = polygon.to_bytes().hex()
+        self.cell.polygons = {
+            **self.cell.polygons,
+            self.layer: [*self.cell.polygons.get(self.layer, ()), encoded],
+        }
+
+    def __iter__(self) -> Iterator[kdb.DPolygon]:
+        return (
+            kdb.DPolygon.from_bytes(bytes.fromhex(polygon))
+            for polygon in self.cell.polygons.get(self.layer, ())
+        )
+
+    def clear(self) -> None:
+        self.cell.polygons = {
+            layer: polygons
+            for layer, polygons in self.cell.polygons.items()
+            if layer != self.layer
+        }

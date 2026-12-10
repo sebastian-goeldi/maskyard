@@ -47,8 +47,7 @@ def _committed_ancestors(
     regular_ids: set[int],
     virtual_ids: set[int],
 ) -> list[tuple[int, bool]]:
-    from .models.cell import Cell
-    from .models.virtual import VirtualCell
+    from .models.cell import Cell, VirtualCell
 
     edges = _placement_edges()
     roots = union_all(
@@ -134,8 +133,7 @@ def _cascade_cell_deletes(session: SASession, **_event: object) -> None:
     if not session.deleted:
         return
 
-    from .models.cell import Cell
-    from .models.virtual import VirtualCell
+    from .models.cell import Cell, VirtualCell
 
     regular_ids = {
         obj.id
@@ -175,9 +173,8 @@ def _expire_cascaded_placements(session: SASession, _context: object) -> None:
     if not session.info.pop("expire_cascaded_placements", False):
         return
 
-    from .models.cell import Cell
+    from .models.cell import Cell, VirtualCell
     from .models.instance import Instance, VirtualInstance
-    from .models.virtual import VirtualCell
 
     for obj in list(session.identity_map.values()):
         if isinstance(obj, Cell):

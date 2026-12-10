@@ -16,7 +16,8 @@ from sqlmodel import Session
 
 from . import engine as database
 from . import kdb
-from .models.cell import Cell, CellInfo, CellParameters, CellParameterUnits
+from .materialization import validate_virtual_instances
+from .models.cell import Cell, CellInfo, CellParameters, CellParameterUnits, VirtualCell
 from .models.geometry import Geometry, Layout
 from .models.instance import (
     Instance,
@@ -27,7 +28,6 @@ from .models.instance import (
 from .models.port import CellPort, VirtualCellPort
 from .models.trans import InstanceTrans, PortTrans
 from .models.vector import Vector
-from .models.virtual import VirtualCell, validate_virtual_instances
 
 if TYPE_CHECKING:
     from sqlalchemy.engine import Engine

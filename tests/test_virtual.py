@@ -273,3 +273,32 @@ def test_writer_round_trips_a_materialized_array(test_engine: Engine) -> None:
         assert saved.instances[0].na == 2
         assert saved.instances[0].virtual_instance is saved.virtual_instances[0]
         validate_virtual_instances(saved)
+
+
+@pytest.mark.parametrize("persisted", [False, True])
+def test_transform_rejects_materialized_virtual_instances(
+    test_engine: Engine, persisted: bool
+) -> None:
+    with database.session_context() as session:
+        root = create_cell("root")
+        root.shapes(LAYER).insert(my.kdb.Box(0, 0, 100, 200))
+        source = my.create_virtual_cell("source")
+        source.shapes(LAYER).insert(my.kdb.DBox(0, 0, 1, 1))
+        root.add_virtual_instance(
+            source, trans=my.kdb.DCplxTrans(1, 25, False, 0.0004, 0)
+        )
+        root.transform(my.kdb.Trans.R90)
+        root.materialize_virtual_instances()
+        if persisted:
+            session.commit()
+
+        shapes = root.geometry.kdb_cell.bbox()
+        virtual_trans = root.virtual_instances[0].dcplx_trans.dup()
+        regular_trans = root.instances[0].cplx_trans.dup()
+
+        with pytest.raises(RuntimeError, match="materialized virtual instances"):
+            root.transform(my.kdb.Trans.R90)
+
+        assert root.geometry.kdb_cell.bbox() == shapes
+        assert root.virtual_instances[0].dcplx_trans == virtual_trans
+        assert root.instances[0].cplx_trans == regular_trans

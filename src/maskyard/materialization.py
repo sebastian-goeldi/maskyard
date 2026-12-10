@@ -125,7 +125,8 @@ def _same_transform(left: kdb.DCplxTrans, right: kdb.DCplxTrans) -> bool:
     )
 
 
-def _generated(source: VirtualInstance) -> Instance | None:
+def get_materialized_instance(source: VirtualInstance) -> Instance | None:
+    """Return the generated instance if it still exists."""
     row = source.instance
     session = object_session(source)
     if (
@@ -146,7 +147,7 @@ def validate_virtual_instances(root: Cell) -> None:
             return
         visited.add(id(cell))
         for source in cell.virtual_instances:
-            row = _generated(source)
+            row = get_materialized_instance(source)
             if row is None:
                 continue
             a, b = source.array_vectors()
@@ -186,7 +187,7 @@ def materialize_virtual_instances(root: Cell) -> list[Instance]:
         for row in list(cell.instances):
             visit(row.cell)
         for source in cell.virtual_instances:
-            if _generated(source):
+            if get_materialized_instance(source):
                 continue
             target = source.cell
             a, b = source.array_vectors()

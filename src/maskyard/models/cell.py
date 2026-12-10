@@ -47,6 +47,7 @@ class Cell(SQLModel, Transformable, table=True):
     model_config = SQLModelConfig(arbitrary_types_allowed=True)
     id: int | None = Field(default=None, primary_key=True)
     name: str
+    # Residual transform baked into this cell at materialization.
     virtual_delta: kdb.DCplxTrans | None = Field(
         default=None, sa_type=VirtualInstanceTrans
     )
@@ -122,11 +123,23 @@ class Cell(SQLModel, Transformable, table=True):
 
         Returns:
             The transformed cell.
+
+        Raises:
+            RuntimeError: If one of the cell's virtual instances has been materialized.
         """
+        from ..materialization import get_materialized_instance
+
+        virtual_instances = self.virtual_instances
+        if any(
+            get_materialized_instance(source) is not None
+            for source in virtual_instances
+        ):
+            raise RuntimeError(
+                f"Cannot transform {self.name!r} with materialized virtual instances"
+            )
         geometry = self.geometry
         ports = self.ports
         instances = self.instances
-        virtual_instances = self.virtual_instances
         for instance in virtual_instances:
             instance.array_vectors(trans)
         if geometry is not None:
@@ -136,13 +149,6 @@ class Cell(SQLModel, Transformable, table=True):
             port.transform(trans)
         for instance in [*instances, *virtual_instances]:
             instance.transform(trans)
-        if self.virtual_delta is not None:
-            transform = (
-                kdb.DCplxTrans(trans.to_dtype(self.dbu))
-                if isinstance(trans, kdb.Trans)
-                else trans
-            )
-            self.virtual_delta = transform * self.virtual_delta
         return self
 
     def get_port(self, name: str) -> CellPort:

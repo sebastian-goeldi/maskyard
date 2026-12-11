@@ -2163,7 +2163,7 @@ cross_section is a string.</p>
       <tbody>
           <tr class="doc-section-item">
             <td>
-                  <code>NoResultFound</code>
+                  <code><span title="sqlalchemy.exc.NoResultFound">NoResultFound</span></code>
             </td>
             <td>
               <div class="doc-md-description">
@@ -2173,7 +2173,7 @@ cross_section is a string.</p>
           </tr>
           <tr class="doc-section-item">
             <td>
-                  <code>MultipleResultsFound</code>
+                  <code><span title="sqlalchemy.exc.MultipleResultsFound">MultipleResultsFound</span></code>
             </td>
             <td>
               <div class="doc-md-description">
@@ -2372,7 +2372,7 @@ cross_section is a string.</p>
       <tbody>
           <tr class="doc-section-item">
             <td>
-                  <code>NoResultFound</code>
+                  <code><span title="sqlalchemy.exc.NoResultFound">NoResultFound</span></code>
             </td>
             <td>
               <div class="doc-md-description">
@@ -2382,7 +2382,7 @@ cross_section is a string.</p>
           </tr>
           <tr class="doc-section-item">
             <td>
-                  <code>MultipleResultsFound</code>
+                  <code><span title="sqlalchemy.exc.MultipleResultsFound">MultipleResultsFound</span></code>
             </td>
             <td>
               <div class="doc-md-description">
@@ -2409,7 +2409,7 @@ cross_section is a string.</p>
 
     <div class="doc doc-contents ">
 
-        <p>Query the current cell's saved ports by name.</p>
+        <p>Look up a port by name.</p>
 
 
 <p><span class="doc-section-title">Parameters:</span></p>
@@ -2477,7 +2477,7 @@ cross_section is a string.</p>
       <tbody>
           <tr class="doc-section-item">
             <td>
-                  <code>NoResultFound</code>
+                  <code><span title="sqlalchemy.exc.NoResultFound">NoResultFound</span></code>
             </td>
             <td>
               <div class="doc-md-description">
@@ -2487,7 +2487,7 @@ cross_section is a string.</p>
           </tr>
           <tr class="doc-section-item">
             <td>
-                  <code>MultipleResultsFound</code>
+                  <code><span title="sqlalchemy.exc.MultipleResultsFound">MultipleResultsFound</span></code>
             </td>
             <td>
               <div class="doc-md-description">
@@ -3160,7 +3160,7 @@ requested.</p>
 
     <div class="doc doc-contents first">
             <p class="doc doc-class-bases">
-              Bases: <code><span title="sqlmodel.SQLModel">SQLModel</span></code>, <code><span title="maskyard.models.port.Port">Port</span></code>, <code><span title="maskyard.models.transformable.Transformable">Transformable</span></code></p>
+              Bases: <code><span title="sqlmodel.SQLModel">SQLModel</span></code>, <code><span title="maskyard.models.port._StoredPort">_StoredPort</span></code></p>
 
 
 
@@ -3504,8 +3504,7 @@ requested.</p>
     <div class="doc doc-contents first">
 
         <p>Initialize the layout cache for the requested database unit.</p>
-<p>Migrate a compatible older schema and rebuild the cache if its schema or DBU is
-incompatible.</p>
+<p>Rebuild the cache if its schema or DBU is incompatible.</p>
 
 
 <p><span class="doc-section-title">Parameters:</span></p>

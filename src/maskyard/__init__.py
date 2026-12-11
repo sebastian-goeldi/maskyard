@@ -3,10 +3,10 @@ from klayout import lay
 
 from . import models
 from .config import settings
-from .models.cell import Cell
+from .models.cell import Cell, VirtualCell, create_virtual_cell
 from .models.cross_section import SymmetricCrossSection
 from .models.enclosure import Enclosure
-from .models.instance import Instance
+from .models.instance import Instance, VirtualInstance
 from .models.layer import Layer, LayerSpec
 from .models.pdk import Pdk, get_or_create_pdk
 from .models.port import CellPort, InstancePort
@@ -33,6 +33,9 @@ __all__ = [
     "Pdk",
     "PortWrite",
     "SymmetricCrossSection",
+    "VirtualCell",
+    "VirtualInstance",
+    "create_virtual_cell",
     "get_or_create_pdk",
     "kdb",
     "lay",

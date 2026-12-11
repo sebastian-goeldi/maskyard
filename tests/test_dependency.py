@@ -149,3 +149,84 @@ def test_session_delete_cascades_to_ancestors(
         assert session.exec(select(col(Cell.name))).all() == ["sibling"]
         assert session.exec(select(Instance)).all() == []
         assert session.exec(select(InstanceInfo)).all() == []
+
+
+@pytest.mark.parametrize("stage", ["pending", "flushed", "committed"])
+@pytest.mark.parametrize("kind", ["regular", "virtual", "mixed"])
+def test_parent_invalidation_uses_committed_placements(
+    test_engine: Engine, kind: str, stage: str
+) -> None:
+    from maskyard import VirtualCell, VirtualInstance, create_virtual_cell
+    from maskyard.models.instance import VirtualInstanceInfo
+
+    committed = stage == "committed"
+    with session_context() as session:
+        target = (
+            create_virtual_cell("target")
+            if kind == "virtual"
+            else create_cell("target")
+        )
+        parent = (
+            create_virtual_cell("parent") if kind == "mixed" else create_cell("parent")
+        )
+        root = create_cell("root")
+        session.commit()
+        target_id, parent_id, root_id = target.id, parent.id, root.id
+        target_type, parent_type = type(target), type(parent)
+
+        if kind == "regular":
+            parent.add_instance(target).info = InstanceInfo(id=None)
+            root.add_instance(parent)
+        elif kind == "virtual":
+            parent.add_virtual_instance(target).info = VirtualInstanceInfo(id=None)
+            root.add_instance(parent)
+        else:
+            parent.add_instance(target).info = VirtualInstanceInfo(id=None)
+            root.add_virtual_instance(parent)
+
+        if committed:
+            session.commit()
+        elif stage == "flushed":
+            session.flush()
+        session.delete(target)
+        session.commit()
+
+    with Session(test_engine) as session:
+        assert session.get(target_type, target_id) is None
+        assert (session.get(parent_type, parent_id) is None) == committed
+        assert (session.get(Cell, root_id) is None) == committed
+        assert session.exec(select(InstanceInfo)).all() == []
+        assert session.exec(select(VirtualInstanceInfo)).all() == []
+        if committed:
+            assert session.exec(select(Instance)).all() == []
+            assert session.exec(select(VirtualInstance)).all() == []
+            assert session.exec(select(VirtualCell)).all() == []
+
+
+def test_shared_sqlite_connection_ignores_uncommitted_placements(
+    test_engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sqlmodel import create_engine
+
+    from maskyard import engine as database
+
+    memory_engine = create_engine("sqlite://")
+    monkeypatch.setattr(database, "engine", memory_engine)
+    database._register_engine(memory_engine)
+    try:
+        with database.session_context(expire_on_commit=False) as session:
+            parent = create_cell("parent")
+            target = create_cell("target")
+            session.commit()
+            parent_id = parent.id
+            target_id = target.id
+            parent.add_instance(target)
+            session.flush()
+            assert len(parent.instances) == 1
+            session.delete(target)
+            session.commit()
+            assert session.get(Cell, parent_id) is parent
+            assert session.get(Cell, target_id) is None
+            assert parent.instances == []
+    finally:
+        memory_engine.dispose()

@@ -27,6 +27,9 @@ def test_ray_pcell_caches_refs_and_persists_cells(
             counter.write(f"{width}\n")
         cell = mask.get_or_create_pdk("ray_test").create_cell(f"leaf_{width}")
         cell.shapes(pdk.layer(layer)).insert(mask.kdb.Box(0, 0, width, 10))
+        virtual = mask.create_virtual_cell(f"virtual_{width}")
+        virtual.shapes(mask.kdb.LayerInfo(2, 0)).insert(mask.kdb.DBox(0, 0, 0.1, 0.1))
+        cell.add_virtual_instance(virtual, trans=mask.kdb.DCplxTrans(0.0003, 0.0))
         return cell
 
     database.create_db_and_tables()
@@ -53,6 +56,7 @@ def test_ray_pcell_caches_refs_and_persists_cells(
             saved = session.get(mask.Cell, first_id)
             assert saved is not None
             assert saved.name == "leaf_10"
+            assert saved.instances[0].virtual_instance is saved.virtual_instances[0]
             assert saved.parameter_units.data == {
                 "width": "dbu",
                 "counter_path": "str",

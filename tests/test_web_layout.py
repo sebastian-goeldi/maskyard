@@ -47,3 +47,36 @@ def test_manifest_uses_array_bounds_and_exposes_child_geometry(
     assert manifest["cells"][str(child_id)]["bbox"] == [0, 0, 200, 200]
     assert manifest["cells"][str(root_id)]["instances"][0]["na"] == 3
     assert [layer["id"] for layer in geometry["layers"]] == ["1/0"]
+
+
+def test_manifest_materializes_pending_virtual_instances(
+    test_engine: Engine,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from maskyard import Cell, create_virtual_cell
+
+    monkeypatch.setattr(render_cache, "cache_dir", lambda: tmp_path / "cache")
+    create_db_and_tables()
+    root = create_cell("viewer_root", persist=False)
+    child = create_virtual_cell("viewer_virtual", persist=False)
+    child.shapes(kdb.LayerInfo(1, 0)).insert(kdb.DBox(0, 0, 1, 1))
+    root.add_virtual_instance(child, trans=kdb.DCplxTrans(0.5004, 0))
+    with Session(test_engine) as session:
+        session.add(root)
+        session.commit()
+        assert root.id is not None
+        root_id = root.id
+
+    manifest = cell_layout_manifest(root_id)
+    generated = manifest["cells"][str(root_id)]["instances"]
+    assert len(generated) == 1
+    geometry = cell_layout_geometry(int(generated[0]["cell"]))
+    assert [layer["id"] for layer in geometry["layers"]] == ["1/0"]
+    assert (
+        cell_layout_manifest(root_id)["cells"][str(root_id)]["instances"] == generated
+    )
+
+    with Session(test_engine) as session:
+        saved = session.get_one(Cell, root_id)
+        assert saved.instances[0].virtual_instance_id == saved.virtual_instances[0].id

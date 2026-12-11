@@ -35,6 +35,7 @@ from sqlalchemy.orm import relationship
 from sqlmodel import Field, Relationship, Session, SQLModel, select
 
 from ..engine import get_context_session, get_session
+from ..materialization import validate_virtual_instances
 from ..pcell_cache import generation_lock, identity, serialize_hashkey
 from ..serialization import (
     _TO_HASHABLE,
@@ -465,6 +466,7 @@ class Pdk(SQLModel, table=True):
                     if cell_id is not None:
                         saved = session.get(Cell, cell_id)
                         if saved is not None:
+                            validate_virtual_instances(saved)
                             return saved
                         del cache[cache_key]
 
@@ -486,6 +488,7 @@ class Pdk(SQLModel, table=True):
                             saved = session.get(Cell, existing_id)
                             if saved is not None:
                                 cache[cache_key] = existing_id
+                                validate_virtual_instances(saved)
                                 return saved
 
                         with automatic_cell_name.set(name):
@@ -513,6 +516,9 @@ class Pdk(SQLModel, table=True):
                         cell_session.add(cell)
                         cell_info.data = {**cell_info.data}
                         cell_session.add(cell_info)
+                        cell.materialize_virtual_instances()
+                        cell_session.flush()
+                        validate_virtual_instances(cell)
                         cell_session.commit()
                         if cell.id is not None:
                             cache[cache_key] = cell.id

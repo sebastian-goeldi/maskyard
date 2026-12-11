@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 from sqlmodel import LargeBinary, TypeDecorator
 
 from .. import kdb
+from ..config import settings
 
 if TYPE_CHECKING:
     from sqlalchemy import Dialect
@@ -74,3 +75,33 @@ class InstanceTrans(TypeDecorator[kdb.ICplxTrans]):
         if value is None:
             return None
         return kdb.ICplxTrans.from_bytes(value)
+
+
+class VirtualInstanceTrans(TypeDecorator[kdb.DCplxTrans]):
+    impl = LargeBinary
+    cache_ok = True
+
+    def process_bind_param(
+        self, value: kdb.DCplxTrans | None, dialect: Dialect
+    ) -> bytes | None:
+        """Encode a complex micrometer placement for database storage."""
+        if value is None:
+            return None
+        return value.to_bytes()
+
+    def process_result_value(
+        self, value: bytes | None, dialect: Dialect
+    ) -> kdb.DCplxTrans | None:
+        """Decode a complex micrometer placement from database storage."""
+        if value is None:
+            return None
+        return kdb.DCplxTrans.from_bytes(value)
+
+
+def as_double_transform(trans: kdb.Trans | kdb.DCplxTrans) -> kdb.DCplxTrans:
+    """Copy a placement in micrometers, converting integer DBU if needed."""
+    return (
+        kdb.DCplxTrans(trans.to_dtype(settings.dbu))
+        if isinstance(trans, kdb.Trans)
+        else trans.dup()
+    )

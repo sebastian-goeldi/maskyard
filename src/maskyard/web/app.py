@@ -247,6 +247,8 @@ def cell_layout_manifest(cell_id: int) -> dict:
         cell = session.get(Cell, cell_id)
         if cell is None:
             raise HTTPException(status_code=404, detail="Cell not found")
+        if cell.materialize_virtual_instances():
+            session.commit()
         models = {model.id: model for model in [cell, *cell.called_cells()]}
         ids = list(models)
         bounds = {id_: box_data(model.bbox()) for id_, model in models.items()}

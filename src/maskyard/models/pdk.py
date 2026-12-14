@@ -31,11 +31,15 @@ from cachetools.keys import hashkey
 from pydantic import PrivateAttr
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
-from sqlalchemy.orm import relationship
+from sqlalchemy.orm import object_session, relationship
 from sqlmodel import Field, Relationship, Session, SQLModel, select
 
 from ..engine import get_context_session, get_session
-from ..materialization import validate_virtual_instances
+from ..materialization import (
+    materialize_virtual_instances,
+    validate_source_hierarchy,
+    validate_virtual_instances,
+)
 from ..pcell_cache import generation_lock, identity, serialize_hashkey
 from ..serialization import (
     _TO_HASHABLE,
@@ -44,13 +48,21 @@ from ..serialization import (
     serialize_setting,
     to_hashable,
 )
-from ..writer import submit_cell
-from .cell import Cell, automatic_cell_name
+from ..writer import submit_cell, submit_virtual_cell
+from .cell import (
+    Cell,
+    VirtualCell,
+    VirtualCellInfo,
+    VirtualCellParameters,
+    VirtualCellParameterUnits,
+    automatic_cell_name,
+    create_virtual_cell,
+)
 from .cell import create_cell as _create_cell
 from .cross_section import SymmetricCrossSection
-from .dependency import Dependency
+from .dependency import Dependency, refresh_dependencies
 from .layer import LayerPair, LayerSpec, _LayerMap
-from .pcell import PCell
+from .pcell import PCell, VirtualPCell
 
 if TYPE_CHECKING:
     from collections.abc import Hashable, Mapping, Sequence
@@ -71,7 +83,9 @@ class _PCellOptions(TypedDict, total=False):
 
 
 def _parameter_hints(
-    function: Callable[..., Cell], *, include_extras: bool = False
+    function: Callable[..., Cell] | Callable[..., VirtualCell],
+    *,
+    include_extras: bool = False,
 ) -> dict[str, Any]:
     source = inspect.unwrap(function)
     if isinstance(source, functools.partial):
@@ -83,7 +97,8 @@ def _parameter_hints(
 
 
 def _parameter_units(
-    function: Callable[..., Cell], signature: inspect.Signature
+    function: Callable[..., Cell] | Callable[..., VirtualCell],
+    signature: inspect.Signature,
 ) -> dict[str, str]:
     """Read unit labels and type names for the PCell's callable parameters."""
     hints = _parameter_hints(function, include_extras=True)
@@ -138,6 +153,38 @@ def _run_remote_pcell(
     )(pcell_function)(*args, **kwargs)
     if cell.id is None:
         raise RuntimeError("Remote PCell was not persisted")
+    return cell.id
+
+
+def _run_remote_vpcell(
+    vpcell_function: Callable[..., VirtualCell],
+    pdk_name: str,
+    database_url: str,
+    args: tuple[object, ...],
+    kwargs: Mapping[str, object],
+    drop_params: tuple[str, ...],
+    type_serializers: tuple[tuple[type | UnionType, _Serializer], ...],
+    type_hints_serializer: _SerializerMap | None,
+) -> int:
+    """Run the virtual PCell path inside a Ray worker."""
+    from sqlmodel import create_engine
+
+    from .. import engine as database
+
+    if str(database.engine.url) != database_url:
+        database.close_session()
+        database.engine.dispose()
+        database.engine = create_engine(database_url)
+        database._initialized.clear()
+        database._register_engine(database.engine)
+    pdk = get_or_create_pdk(pdk_name)
+    cell = pdk.vpcell(
+        drop_params=drop_params,
+        type_serializers=type_serializers,
+        type_hints_serializer=type_hints_serializer,
+    )(vpcell_function)(*args, **kwargs)
+    if cell.id is None:
+        raise RuntimeError("Remote virtual PCell was not persisted")
     return cell.id
 
 
@@ -245,6 +292,122 @@ class RemotePCell[**PCellParams]:
         return cell
 
 
+class RemoteVirtualPCell[**VPCellParams]:
+    """Submit a typed PCell function and cache equivalent Ray references."""
+
+    def __init__(
+        self,
+        vpcell_function: Callable[VPCellParams, VirtualCell],
+        pdk_name: str,
+        database_url: str,
+        signature: inspect.Signature,
+        make_key: Callable[..., tuple[Hashable, ...]],
+        factory_id: int,
+        drop_params: tuple[str, ...],
+        type_serializers: tuple[tuple[type | UnionType, _Serializer], ...],
+        type_hints_serializer: _SerializerMap | None,
+    ) -> None:
+        """Store the PCell function and database settings for remote submissions."""
+        self.__wrapped__ = vpcell_function
+        self._pdk_name = pdk_name
+        self._database_url = database_url
+        self._signature = signature
+        self._make_key = make_key
+        self._factory_id = factory_id
+        self._drop_params = drop_params
+        self._type_serializers = type_serializers
+        self._type_hints_serializer = type_hints_serializer
+        self._cache: dict[tuple[Hashable, ...], ObjectRef[int]] = {}
+        self._lock = RLock()
+        self.__name__ = get_function_name(vpcell_function)
+        self.__signature__ = signature
+
+    def remote(
+        self, *args: VPCellParams.args, **kwargs: VPCellParams.kwargs
+    ) -> ObjectRef[int]:
+        """Reuse a matching Ray reference or submit the PCell function to a worker.
+
+        A failed cached task is discarded so a subsequent call can retry it.
+
+        Args:
+            *args: Positional arguments to bind to the PCell function.
+            **kwargs: Keyword arguments to bind to the PCell function.
+
+        Returns:
+            A Ray reference to the persisted cell ID.
+
+        Raises:
+            TypeError: If the arguments do not match the PCell function's signature.
+        """
+        import ray
+
+        bound = self._signature.bind(*args, **kwargs)
+        bound.apply_defaults()
+        params = {
+            name: to_hashable(value) if isinstance(value, _TO_HASHABLE) else value
+            for name, value in bound.arguments.items()
+        }
+        key = self._make_key(**params)
+        with self._lock:
+            ref = self._cache.get(key)
+            if ref is not None:
+                ready, _ = ray.wait([ref], timeout=0)
+                if not ready:
+                    return ref
+                try:
+                    cell_id: int = ray.get(ref)
+                except Exception:
+                    del self._cache[key]
+                else:
+                    with Session(get_session().get_bind()) as lookup:
+                        cell = lookup.get(VirtualCell, cell_id)
+                        if (
+                            cell is not None
+                            and cell.pcell_id == self._factory_id
+                            and cell.hashkey == serialize_hashkey(key)
+                        ):
+                            return ref
+                    del self._cache[key]
+            # KLayout's LayerInfo needs a serializer to cross a Ray process boundary.
+            ray.util.register_serializer(
+                kdb.LayerInfo, serializer=str, deserializer=kdb.LayerInfo.from_string
+            )
+            ref = ray.remote(_run_remote_vpcell).remote(
+                self.__wrapped__,
+                self._pdk_name,
+                self._database_url,
+                args,
+                kwargs,
+                self._drop_params,
+                self._type_serializers,
+                self._type_hints_serializer,
+            )
+            self._cache[key] = ref
+            return ref
+
+    def get_cell(self, ref: ObjectRef[int]) -> VirtualCell:
+        """Resolve a Ray result in the caller's database session.
+
+        Args:
+            ref: Reference to the cell ID returned by a remote submission.
+
+        Returns:
+            The persisted cell loaded in the current session.
+
+        Raises:
+            LookupError: If the task's cell is missing from the database.
+        """
+        import ray
+
+        cell_id: int = ray.get(ref)
+        cell = get_session().get(VirtualCell, cell_id)
+        if cell is None:
+            raise LookupError(
+                f"Remote virtual PCell {cell_id} is missing from the database"
+            )
+        return cell
+
+
 class Pdk(SQLModel, table=True):
     id: int | None = Field(default=None, primary_key=True)
 
@@ -254,6 +417,13 @@ class Pdk(SQLModel, table=True):
     )
     cells: list[Cell] = Relationship(
         sa_relationship=relationship("Cell", back_populates="pdk")
+    )
+
+    virtual_pcells: list[VirtualPCell] = Relationship(
+        sa_relationship=relationship("VirtualPCell", back_populates="pdk")
+    )
+    virtual_cells: list[VirtualCell] = Relationship(
+        sa_relationship=relationship("VirtualCell", back_populates="pdk")
     )
 
     _layers: _LayerMap | None = PrivateAttr(default=None)
@@ -365,54 +535,7 @@ class Pdk(SQLModel, table=True):
             session = get_session()
             name = get_function_name(pcell_function)
 
-            with file.open("rb") as f:
-                file_hash = sha256(f.read()).hexdigest()
-            registration_key = identity(
-                str(session.get_bind().engine.url), str(file), name
-            )
-            with generation_lock(registration_key):
-                if self.name is None:
-                    raise ValueError("PCells require a named PDK")
-                registered_pdk_id = get_or_create_pdk(self.name).id
-                dependency = session.exec(
-                    select(Dependency).where(Dependency.path == file)
-                ).one_or_none()
-                if dependency is None:
-                    dependency = Dependency(path=file, file_hash=file_hash)
-                    session.add(dependency)
-                    session.commit()
-                elif dependency.file_hash != file_hash:
-                    session.delete(dependency)
-                    session.commit()
-                    dependency = Dependency(path=file, file_hash=file_hash)
-                    session.add(dependency)
-                    session.commit()
-                dialect = session.get_bind().dialect.name
-                if dialect == "sqlite":
-                    insert_pcell = sqlite_insert(PCell)
-                elif dialect == "postgresql":
-                    insert_pcell = postgresql_insert(PCell)
-                else:
-                    raise NotImplementedError(
-                        f"Unsupported database dialect: {dialect}"
-                    )
-                session.exec(
-                    insert_pcell.values(
-                        name=name,
-                        pdk_id=registered_pdk_id,
-                        dependency_id=dependency.id,
-                    ).on_conflict_do_nothing(
-                        index_elements=["pdk_id", "dependency_id", "name"]
-                    )
-                )
-                session.commit()
-                pcell_id = session.exec(
-                    select(PCell.id).where(
-                        PCell.name == name,
-                        PCell.pdk_id == registered_pdk_id,
-                        PCell.dependency_id == dependency.id,
-                    )
-                ).one()
+            pcell_id, _ = _register_factory(session, self.name, file, name, PCell)
 
             hints = _parameter_hints(pcell_function)
             serializers = (
@@ -516,10 +639,246 @@ class Pdk(SQLModel, table=True):
                         cell_session.add(cell)
                         cell_info.data = {**cell_info.data}
                         cell_session.add(cell_info)
-                        cell.materialize_virtual_instances()
+                        materialize_virtual_instances(cell)
                         cell_session.flush()
                         validate_virtual_instances(cell)
                         cell_session.commit()
+                        if cell.id is not None:
+                            cache[cache_key] = cell.id
+                        return cell
+
+            return wrapper_pcell
+
+        return decorate(function) if function is not None else decorate
+
+    @overload
+    def vpcell[**V](
+        self,
+        function: Callable[V, VirtualCell],
+        /,
+    ) -> Callable[V, VirtualCell]: ...
+
+    @overload
+    def vpcell[**V](
+        self, function: Callable[V, VirtualCell], /, *, ray: Literal[True]
+    ) -> RemoteVirtualPCell[V]: ...
+
+    @overload
+    def vpcell[**V](
+        self,
+        function: None = None,
+        /,
+        *,
+        ray: Literal[True],
+        **kwargs: Unpack[_PCellOptions],
+    ) -> Callable[[Callable[V, VirtualCell]], RemoteVirtualPCell[V]]: ...
+
+    @overload
+    def vpcell[**V](
+        self,
+        function: None = None,
+        /,
+        *,
+        drop_params: Sequence[str] = ("self", "cls"),
+        type_serializers: _TypeSerializers = (
+            (SymmetricCrossSection, attrgetter("id")),
+        ),
+        type_hints_serializer: _SerializerMap | None = None,
+        use_writer: bool = False,
+        ray: Literal[False] = False,
+    ) -> Callable[[Callable[V, VirtualCell]], Callable[V, VirtualCell]]: ...
+
+    def vpcell[**V](
+        self,
+        function: Callable[V, VirtualCell] | None = None,
+        /,
+        *,
+        drop_params: Sequence[str] = ("self", "cls"),
+        type_serializers: _TypeSerializers = (
+            (SymmetricCrossSection, attrgetter("id")),
+        ),
+        type_hints_serializer: _SerializerMap | None = None,
+        use_writer: bool = False,
+        ray: bool = False,
+    ) -> (
+        Callable[V, VirtualCell]
+        | RemoteVirtualPCell[V]
+        | Callable[
+            [Callable[V, VirtualCell]], Callable[V, VirtualCell] | RemoteVirtualPCell[V]
+        ]
+    ):
+        """Register a virtual PCell and reuse virtual cells for matching inputs.
+
+        PCell source changes invalidate the corresponding dependency registration.
+        Parameters annotated with ``LayerSpec`` are keyed by their resolved layer pair.
+
+        Args:
+            function: PCell function to decorate directly. Omit it to configure a
+                decorator.
+            drop_params: Parameter names excluded from cache keys.
+            type_serializers: Ordered (type, serializer) pairs for matching argument
+                values.
+            type_hints_serializer: Serializers selected by the function's annotations
+                before runtime types are considered.
+            use_writer: Whether to persist new cells through the batched writer.
+            ray: Whether to expose Ray submissions instead of a synchronous call.
+
+        Returns:
+            The wrapped function, a remote PCell handle, or a decorator for either form
+            when function is omitted.
+
+        Raises:
+            ValueError: If the PDK is unnamed or Ray and the batched writer are both
+                requested.
+            NotImplementedError: If the database dialect does not support registration.
+        """
+
+        def decorate(
+            vpcell_function: Callable[V, VirtualCell],
+        ) -> Callable[V, VirtualCell] | RemoteVirtualPCell[V]:
+            """Register the PCell and build its synchronous wrapper or remote handle."""
+            sig = inspect.signature(vpcell_function)
+            parameter_units = _parameter_units(vpcell_function, sig)
+            file = _get_path(vpcell_function)
+            session = get_session()
+            name = get_function_name(vpcell_function)
+
+            if ray and use_writer:
+                raise ValueError("ray=True cannot be combined with use_writer=True")
+            pcell_id, registered_pdk_id = _register_factory(
+                session, self.name, file, name, VirtualPCell
+            )
+
+            hints = _parameter_hints(vpcell_function)
+            serializers = (
+                {SymmetricCrossSection: kcl_cross_section_serializer()}
+                if type_hints_serializer is None
+                else dict(type_hints_serializer)
+            )
+            serializers.setdefault(LayerSpec, self._layer_map.key)
+            make_key = get_keys_function(
+                hints=hints,
+                drop_args=drop_params,
+                serialize_types=type_serializers,
+                serialize_hints=serializers,
+            )
+            if ray:
+                if self.name is None:
+                    raise ValueError("Ray PCells require a named PDK")
+                return RemoteVirtualPCell(
+                    vpcell_function,
+                    self.name,
+                    str(session.get_bind().engine.url),
+                    sig,
+                    make_key,
+                    pcell_id,
+                    tuple(drop_params),
+                    tuple(type_serializers),
+                    serializers,
+                )
+            cache: dict[tuple[object, Hashable], int] = {}
+            lock = RLock()
+
+            @wraps(vpcell_function)
+            def wrapper_pcell(*args: V.args, **kwargs: V.kwargs) -> VirtualCell:
+                """Reuse a matching cell or build and commit a new one."""
+                bound = sig.bind(*args, **kwargs)
+                bound.apply_defaults()
+                params = dict(bound.arguments)
+                key_params = {
+                    key: (
+                        to_hashable(value) if isinstance(value, _TO_HASHABLE) else value
+                    )
+                    for key, value in params.items()
+                }
+                key = make_key(**key_params)
+                key_bytes = serialize_hashkey(key)
+                session = get_session()
+                cache_key = (session.get_bind(), key)
+                with lock:
+                    cell_id = cache.get(cache_key)
+                    if cell_id is not None:
+                        saved = session.get(
+                            VirtualCell, cell_id, populate_existing=True
+                        )
+                        if (
+                            saved is not None
+                            and saved.pcell_id == pcell_id
+                            and saved.hashkey == key_bytes
+                        ):
+                            return saved
+                        del cache[cache_key]
+
+                    name = get_cell_name(get_function_name(vpcell_function), **params)
+                    pcell_key = identity(
+                        str(session.get_bind().engine.url),
+                        "virtualpcell",
+                        str(pcell_id),
+                        key_bytes.hex(),
+                    )
+                    with generation_lock(pcell_key):
+                        with Session(session.get_bind()) as lookup:
+                            existing_id = lookup.exec(
+                                select(VirtualCell.id).where(
+                                    VirtualCell.pcell_id == pcell_id,
+                                    VirtualCell.hashkey == key_bytes,
+                                )
+                            ).first()
+                        if existing_id is not None:
+                            saved = session.get(
+                                VirtualCell, existing_id, populate_existing=True
+                            )
+                            if saved is not None:
+                                cache[cache_key] = existing_id
+                                return saved
+
+                        try:
+                            with automatic_cell_name.set(name):
+                                cell = vpcell_function(*args, **kwargs)
+                        except Exception:
+                            if not use_writer:
+                                session.rollback()
+                            raise
+                        if not isinstance(cell, VirtualCell):
+                            if not use_writer:
+                                session.rollback()
+                            raise TypeError("A virtual PCell must return a VirtualCell")
+                        cell.pcell_id = pcell_id
+                        cell.pdk_id = registered_pdk_id
+                        cell.hashkey = key_bytes
+                        if cell.info is None:
+                            cell.info = VirtualCellInfo()
+                        if cell.parameters is None:
+                            cell.parameters = VirtualCellParameters()
+                        if cell.parameter_units is None:
+                            cell.parameter_units = VirtualCellParameterUnits()
+                        cell_parameters = cell.parameters
+                        cell_parameter_units = cell.parameter_units
+                        cell_parameters.data = {
+                            name: serialize_setting(value)
+                            for name, value in params.items()
+                        }
+                        cell_parameter_units.data = parameter_units.copy()
+                        if use_writer:
+                            cell_id = submit_virtual_cell(cell, flush=True).result()
+                            saved = session.get(
+                                VirtualCell, cell_id, populate_existing=True
+                            )
+                            if saved is None:
+                                raise RuntimeError(
+                                    "Writer committed a cell that cannot be loaded"
+                                )
+                            cache[cache_key] = cell_id
+                            return saved
+                        cell_session = object_session(cell) or session
+                        cell_session.add(cell)
+                        try:
+                            with cell_session.no_autoflush:
+                                validate_source_hierarchy(cell)
+                            cell_session.commit()
+                        except Exception:
+                            cell_session.rollback()
+                            raise
                         if cell.id is not None:
                             cache[cache_key] = cell.id
                         return cell
@@ -545,6 +904,67 @@ class Pdk(SQLModel, table=True):
             raise ValueError("A PDK needs a name to create cells")
         pdk = get_or_create_pdk(self.name) if self.id is None else self
         return _create_cell(name=name, pdk=pdk, persist=persist)
+
+    def create_virtual_cell(
+        self, name: str | None = None, *, persist: bool = True
+    ) -> VirtualCell:
+        """Create a virtual cell owned by this PDK."""
+        if self.name is None:
+            raise ValueError("A PDK needs a name to create virtual cells")
+        pdk = get_or_create_pdk(self.name) if self.id is None else self
+        if persist:
+            return create_virtual_cell(name, pdk=pdk)
+        cell = create_virtual_cell(name, persist=False)
+        cell.pdk_id = pdk.id
+        return cell
+
+
+def _register_factory(
+    session: Session,
+    pdk_name: str | None,
+    file: Path,
+    name: str,
+    factory: type[PCell | VirtualPCell],
+) -> tuple[int, int]:
+    """Register a factory and refresh any stale outputs from its source file."""
+    if pdk_name is None:
+        raise ValueError("PCells require a named PDK")
+    dialect = session.get_bind().dialect.name
+    if dialect == "sqlite":
+        insert_factory = sqlite_insert(factory)
+    elif dialect == "postgresql":
+        insert_factory = postgresql_insert(factory)
+    else:
+        raise NotImplementedError(f"Unsupported database dialect: {dialect}")
+
+    lock_key = identity(str(session.get_bind().engine.url), str(file))
+    with generation_lock(lock_key):
+        file_hash = sha256(file.read_bytes()).hexdigest()
+        pdk_id = get_or_create_pdk(pdk_name).id
+        assert pdk_id is not None
+        dependency = session.exec(
+            select(Dependency).where(Dependency.path == file)
+        ).one_or_none()
+        if dependency is None:
+            dependency = Dependency(path=file, file_hash=file_hash)
+            session.add(dependency)
+            session.flush()
+        elif dependency.file_hash != file_hash:
+            refresh_dependencies(session, [(dependency, file_hash)])
+        session.exec(
+            insert_factory.values(
+                name=name, pdk_id=pdk_id, dependency_id=dependency.id
+            ).on_conflict_do_nothing(index_elements=["pdk_id", "dependency_id", "name"])
+        )
+        factory_id = session.exec(
+            select(factory.id).where(
+                factory.name == name,
+                factory.pdk_id == pdk_id,
+                factory.dependency_id == dependency.id,
+            )
+        ).one()
+        session.commit()
+    return factory_id, pdk_id
 
 
 def get_function_name(f: Callable[..., object]) -> str:

@@ -6,6 +6,7 @@ from atexit import register
 from concurrent.futures import Future
 from copy import deepcopy
 from dataclasses import dataclass, field
+from itertools import groupby
 from queue import Empty, Queue
 from threading import Lock, Thread
 from time import monotonic
@@ -16,8 +17,17 @@ from sqlmodel import Session
 
 from . import engine as database
 from . import kdb
-from .materialization import validate_virtual_instances
-from .models.cell import Cell, CellInfo, CellParameters, CellParameterUnits, VirtualCell
+from .materialization import materialize_virtual_instances, validate_virtual_instances
+from .models.cell import (
+    Cell,
+    CellInfo,
+    CellParameters,
+    CellParameterUnits,
+    VirtualCell,
+    VirtualCellInfo,
+    VirtualCellParameters,
+    VirtualCellParameterUnits,
+)
 from .models.geometry import Geometry, Layout
 from .models.instance import (
     Instance,
@@ -78,6 +88,12 @@ class VirtualCellWrite:
     polygons: dict[str, list[str]]
     ports: tuple[PortWrite, ...]
     instances: tuple[VirtualInstanceWrite, ...]
+    pdk_id: int | None
+    pcell_id: int | None
+    hashkey: bytes | None
+    info: dict[str, JSONSerializable]
+    parameters: dict[str, JSONSerializable]
+    parameter_units: dict[str, str]
 
 
 @dataclass(frozen=True)
@@ -261,6 +277,12 @@ def _snapshot_virtual_cell(
         deepcopy(cell.polygons),
         _snapshot_ports(cell),
         _snapshot_virtual_instances(cell.instances, seen, visiting),
+        cell.pdk_id,
+        cell.pcell_id,
+        cell.hashkey,
+        deepcopy(cell.info.data) if cell.info is not None else {},
+        deepcopy(cell.parameters.data) if cell.parameters is not None else {},
+        cell.parameter_units.data.copy() if cell.parameter_units is not None else {},
     )
     seen[key] = result
     visiting.remove(key)
@@ -269,7 +291,7 @@ def _snapshot_virtual_cell(
 
 @dataclass
 class _Request:
-    cell: CellWrite
+    cell: CellWrite | VirtualCellWrite
     future: Future[int]
     flush: bool = False
 
@@ -320,6 +342,17 @@ class CellWriter:
         Raises:
             RuntimeError: If the writer has been shut down.
         """
+        return self._submit(cell, flush=flush)
+
+    def submit_virtual_cell(
+        self, cell: VirtualCellWrite, *, flush: bool = False
+    ) -> Future[int]:
+        """Queue a virtual root for persistence in its own batch."""
+        return self._submit(cell, flush=flush)
+
+    def _submit(
+        self, cell: CellWrite | VirtualCellWrite, *, flush: bool
+    ) -> Future[int]:
         future: Future[int] = Future()
         with self._lock:
             if self._closed:
@@ -356,7 +389,10 @@ class CellWriter:
                         closing = True
                         break
                     batch.append(next_request)
-                self._commit_batch(session, batch)
+                for _, requests in groupby(
+                    batch, key=lambda request: type(request.cell)
+                ):
+                    self._commit_batch(session, list(requests))
                 if closing:
                     return
 
@@ -370,15 +406,19 @@ class CellWriter:
         if not active:
             return
         try:
-            cells: list[Cell] = []
+            cells: list[Cell | VirtualCell] = []
             for request in active:
-                cell = self._make_cell(session, request.cell, {})
-                session.add(cell)
-                cell.materialize_virtual_instances()
+                if isinstance(request.cell, VirtualCellWrite):
+                    cell = self._make_virtual_cell(session, request.cell, {})
+                    session.add(cell)
+                else:
+                    cell = self._make_cell(session, request.cell, {})
+                    session.add(cell)
+                    materialize_virtual_instances(cell)
                 cells.append(cell)
             session.flush()
             for cell in cells:
-                if cell.pcell_id is not None:
+                if isinstance(cell, Cell) and cell.pcell_id is not None:
                     validate_virtual_instances(cell)
             ids = [self._cell_id(cell) for cell in cells]
             session.commit()
@@ -393,7 +433,7 @@ class CellWriter:
             session.expunge_all()
 
     @staticmethod
-    def _cell_id(cell: Cell) -> int:
+    def _cell_id(cell: Cell | VirtualCell) -> int:
         """Read a flushed cell's ID and fail if the flush did not assign one."""
         if cell.id is None:
             raise RuntimeError("Flushed cell has no ID")
@@ -544,7 +584,16 @@ class CellWriter:
         cached = seen.get(id(data))
         if isinstance(cached, VirtualCell):
             return cached
-        cell = VirtualCell(name=data.name, polygons=deepcopy(data.polygons))
+        cell = VirtualCell(
+            name=data.name,
+            polygons=deepcopy(data.polygons),
+            pdk_id=data.pdk_id,
+            pcell_id=data.pcell_id,
+            hashkey=data.hashkey,
+            info=VirtualCellInfo(data=deepcopy(data.info)),
+            parameters=VirtualCellParameters(data=deepcopy(data.parameters)),
+            parameter_units=VirtualCellParameterUnits(data=data.parameter_units.copy()),
+        )
         seen[id(data)] = cell
         self._restore_ports(session, cell, data.ports)
         for spec in data.instances:
@@ -581,6 +630,15 @@ def submit_cell(cell: Cell | CellWrite, *, flush: bool = False) -> Future[int]:
     """
     data = CellWrite.from_cell(cell) if isinstance(cell, Cell) else cell
     return get_writer().submit_cell(data, flush=flush)
+
+
+def submit_virtual_cell(cell: VirtualCell, *, flush: bool = False) -> Future[int]:
+    """Snapshot a new virtual root and return its committed ID asynchronously."""
+    if cell.id is not None:
+        raise ValueError("submit_virtual_cell requires a new, unsaved virtual cell")
+    return get_writer().submit_virtual_cell(
+        _snapshot_virtual_cell(cell, {}, set()), flush=flush
+    )
 
 
 def shutdown_writer() -> None:

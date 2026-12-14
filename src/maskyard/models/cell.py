@@ -31,7 +31,7 @@ if TYPE_CHECKING:
     from sqlalchemy.engine import Row
     from sqlalchemy.orm import Session
 
-    from .pcell import PCell
+    from .pcell import PCell, VirtualPCell
     from .pdk import Pdk
 
 automatic_cell_name: ContextVar[str | None] = ContextVar[str | None](
@@ -644,7 +644,9 @@ class Cell(SQLModel, Transformable, table=True):
             options: Reserved save options. The current implementation uses KLayout
                 defaults.
         """
-        if self.materialize_virtual_instances():
+        from ..materialization import materialize_virtual_instances
+
+        if materialize_virtual_instances(self):
             get_context_session(self).commit()
         path = Path(path)
         ly = kdb.Layout()
@@ -669,12 +671,19 @@ class Cell(SQLModel, Transformable, table=True):
 
 
 class VirtualCell(SQLModel, Transformable, table=True):
+    __table_args__ = (
+        UniqueConstraint("pcell_id", "hashkey", name="uq_virtual_cell_pcell_hashkey"),
+        UniqueConstraint("pdk_id", "name", name="uq_virtual_cell_pdk_name"),
+    )
+    model_config = SQLModelConfig(arbitrary_types_allowed=True)
     id: int | None = Field(default=None, primary_key=True)
     name: str
     polygons: dict[str, list[str]] = Field(default_factory=dict, sa_type=JSON)
     ports: list[VirtualCellPort] = Relationship(
         sa_relationship=relationship(
-            "VirtualCellPort", back_populates="cell", cascade="all, delete-orphan"
+            "VirtualCellPort",
+            back_populates="cell",
+            cascade="all, delete-orphan",
         )
     )
     instances: list[VirtualInstance] = Relationship(
@@ -684,6 +693,28 @@ class VirtualCell(SQLModel, Transformable, table=True):
             cascade="all, delete-orphan",
             foreign_keys="[VirtualInstance.parent_virtual_cell_id]",
         ),
+    )
+
+    info: VirtualCellInfo = Relationship(
+        back_populates="virtual_cell", cascade_delete=True
+    )
+    parameters: VirtualCellParameters = Relationship(
+        back_populates="virtual_cell", cascade_delete=True
+    )
+    parameter_units: VirtualCellParameterUnits = Relationship(
+        back_populates="virtual_cell", cascade_delete=True
+    )
+
+    pcell_id: int | None = Field(
+        default=None, foreign_key="virtualpcell.id", ondelete="CASCADE"
+    )
+    pcell: VirtualPCell | None = Relationship(
+        sa_relationship=relationship("VirtualPCell", back_populates="cells")
+    )
+    hashkey: bytes | None = Field(default=None, sa_type=LargeBinary)
+    pdk_id: int | None = Field(default=None, foreign_key="pdk.id")
+    pdk: Pdk | None = Relationship(
+        sa_relationship=relationship("Pdk", back_populates="virtual_cells")
     )
 
     def shapes(self, layer: Layer | kdb.LayerInfo) -> VirtualShapes:
@@ -797,6 +828,54 @@ class CellParameterUnits(SQLModel, table=True):
         self.data[name] = value
 
 
+class VirtualCellInfo(SQLModel, table=True):
+    id: int | None = Field(
+        default=None, foreign_key="virtualcell.id", primary_key=True, ondelete="CASCADE"
+    )
+    virtual_cell: VirtualCell = Relationship(back_populates="info")
+    data: dict[str, JSONSerializable] = Field(default_factory=dict, sa_type=JSON)
+
+    def __getitem__(self, name: str) -> JSONSerializable:
+        """Return the metadata value stored under a key."""
+        return self.data[name]
+
+    def __setitem__(self, name: str, value: JSONSerializable) -> None:
+        """Store a metadata value under a key."""
+        self.data[name] = value
+
+
+class VirtualCellParameters(SQLModel, table=True):
+    id: int | None = Field(
+        default=None, foreign_key="virtualcell.id", primary_key=True, ondelete="CASCADE"
+    )
+    virtual_cell: VirtualCell = Relationship(back_populates="parameters")
+    data: dict[str, JSONSerializable] = Field(default_factory=dict, sa_type=JSON)
+
+    def __getitem__(self, name: str) -> JSONSerializable:
+        """Return the PCell parameter stored under a key."""
+        return self.data[name]
+
+    def __setitem__(self, name: str, value: JSONSerializable) -> None:
+        """Store a PCell parameter under a key."""
+        self.data[name] = value
+
+
+class VirtualCellParameterUnits(SQLModel, table=True):
+    id: int | None = Field(
+        default=None, foreign_key="virtualcell.id", primary_key=True, ondelete="CASCADE"
+    )
+    virtual_cell: VirtualCell = Relationship(back_populates="parameter_units")
+    data: dict[str, str] = Field(default_factory=dict, sa_type=JSON)
+
+    def __getitem__(self, name: str) -> str:
+        """Return the unit label stored under a parameter name."""
+        return self.data[name]
+
+    def __setitem__(self, name: str, value: str) -> None:
+        """Store a unit label under a parameter name."""
+        self.data[name] = value
+
+
 def ancestor_cells(session: Session, cell: Cell) -> list[Cell]:
     """Return each persisted cell that directly or indirectly instantiates `cell`."""
     cell_id = cell.id
@@ -875,7 +954,7 @@ def create_cell(
 
 
 def create_virtual_cell(
-    name: str | None = None, *, persist: bool = True
+    name: str | None = None, *, pdk: Pdk | None = None, persist: bool = True
 ) -> VirtualCell:
     """Create a virtual cell and optionally attach it to the current session."""
     if name is None:
@@ -883,7 +962,13 @@ def create_virtual_cell(
         if name is None:
             raise ValueError("A virtual cell requires a name")
         automatic_cell_name.set(None)
-    cell = VirtualCell(name=name)
+    cell = VirtualCell(
+        name=name,
+        pdk=pdk,
+        info=VirtualCellInfo(),
+        parameters=VirtualCellParameters(),
+        parameter_units=VirtualCellParameterUnits(),
+    )
     if persist:
         get_session().add(cell)
     return cell

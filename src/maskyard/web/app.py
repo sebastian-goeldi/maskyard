@@ -17,6 +17,7 @@ from starlette.middleware.gzip import GZipMiddleware
 
 from ..config import settings
 from ..engine import session_context
+from ..materialization import materialize_virtual_instances
 from ..models.cell import Cell, CellInfo, CellParameters
 from ..models.instance import Instance
 from ..models.pcell import PCell
@@ -247,7 +248,7 @@ def cell_layout_manifest(cell_id: int) -> dict:
         cell = session.get(Cell, cell_id)
         if cell is None:
             raise HTTPException(status_code=404, detail="Cell not found")
-        if cell.materialize_virtual_instances():
+        if materialize_virtual_instances(cell):
             session.commit()
         models = {model.id: model for model in [cell, *cell.called_cells()]}
         ids = list(models)

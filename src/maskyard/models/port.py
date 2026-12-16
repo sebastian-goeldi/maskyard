@@ -384,6 +384,24 @@ class InstancePort(Port):
     ia: int = 0
     ib: int = 0
 
+    def connect(
+        self,
+        target_port: Port,
+        *,
+        mirror: bool = False,
+        use_mirror: bool | None = None,
+        use_angle: bool | None = None,
+    ) -> Self:
+        """Move this port's instance so the selected placement meets the target."""
+        self.instance.connect(
+            (self.name, self.ia, self.ib),
+            target_port,
+            mirror=mirror,
+            use_mirror=use_mirror,
+            use_angle=use_angle,
+        )
+        return self
+
     @property
     def name(self) -> str:
         return self.cell_port.name

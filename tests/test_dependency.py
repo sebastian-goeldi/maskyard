@@ -9,7 +9,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session as SASession
 from sqlmodel import Session, col, select
 
-from maskyard import Cell, Instance, Pdk
+from maskyard import Cell, Instance, Pdk, VirtualCell, create_virtual_cell
 from maskyard.engine import get_context_session, session_context
 from maskyard.models.cell import (
     CellInfo,
@@ -20,7 +20,7 @@ from maskyard.models.cell import (
 from maskyard.models.dependency import Dependency, find_and_clean_changed_dependencies
 from maskyard.models.geometry import Geometry
 from maskyard.models.instance import InstanceInfo
-from maskyard.models.pcell import PCell
+from maskyard.models.pcell import PCell, VirtualPCell
 
 
 def test_source_change_rebuilds_only_the_affected_pcell(
@@ -87,14 +87,21 @@ def test_changed_dependency_evicts_generated_cells_and_ancestors(
             parent.add_instance(second)
             top.add_instance(parent)
             top.add_instance(unrelated)
+            factory = VirtualPCell(name="virtual", dependency=dependency, pdk=pcell.pdk)
+            virtual = create_virtual_cell("virtual", persist=False)
+            virtual.pcell = factory
+            virtual_parent = create_cell("virtual_parent", persist=False)
+            virtual_parent.add_virtual_instance(virtual)
+            session.add(virtual_parent)
             session.add(top)
             session.commit()
             unrelated_id = unrelated.id
             pcell_id = pcell.id
+            virtual_pcell_id = factory.id
 
         with Session(connection) as cleanup_session:
             find_and_clean_changed_dependencies(cleanup_session)
-            assert len(cleanup_session.exec(select(Cell)).all()) == 5
+            assert len(cleanup_session.exec(select(Cell)).all()) == 6
 
             source.write_bytes(b"new")
             find_and_clean_changed_dependencies(cleanup_session)
@@ -111,6 +118,8 @@ def test_changed_dependency_evicts_generated_cells_and_ancestors(
                 ]
                 assert session.exec(select(col(Instance.id))).all() == []
                 assert session.exec(select(col(InstanceInfo.id))).all() == []
+                assert session.exec(select(VirtualCell)).all() == []
+                assert session.get(VirtualPCell, virtual_pcell_id) is not None
                 assert session.get(PCell, pcell_id) is not None
                 dependency = session.exec(select(Dependency)).one()
                 assert dependency.file_hash == sha256(b"new").hexdigest()

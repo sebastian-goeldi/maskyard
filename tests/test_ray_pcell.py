@@ -66,6 +66,23 @@ def test_ray_pcell_caches_refs_and_persists_cells(
             path = tmp_path / "leaf.gds"
             saved.write(path)
             assert path.is_file()
+
+        @pdk.vpcell(ray=True)
+        def virtual_leaf(width: Annotated[int, Unit("dbu")]) -> mask.VirtualCell:
+            cell = mask.create_virtual_cell()
+            child = mask.create_virtual_cell("virtual_child")
+            child.shapes(mask.kdb.LayerInfo(1, 0)).insert(mask.kdb.DBox(0, 0, width, 1))
+            cell.add_instance(child, trans=mask.kdb.DCplxTrans(0.0004, 0))
+            return cell
+
+        ref = virtual_leaf.remote(10)
+        assert virtual_leaf.remote(width=10) is ref
+        virtual = virtual_leaf.get_cell(ref)
+        assert isinstance(virtual, mask.VirtualCell)
+        assert virtual.parameters["width"] == 10
+        assert virtual.parameter_units["width"] == "dbu"
+        assert virtual.instances[0].instance is None
+        assert virtual.instances[0].dcplx_trans.disp.x == pytest.approx(0.0004)
     finally:
         ray.shutdown()
 

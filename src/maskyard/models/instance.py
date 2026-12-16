@@ -1,15 +1,14 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Self, overload
+from typing import TYPE_CHECKING, Self
 
 from sqlalchemy import CheckConstraint
-from sqlalchemy.orm import relationship
+from sqlalchemy.orm import object_session, relationship
 from sqlmodel import Field, Relationship, SQLModel
 from sqlmodel.main import SQLModelConfig
 
 from .. import kdb
 from ..config import settings
-from ..engine import get_context_session
 from .info import InfoBase
 from .port import InstancePort, Port
 from .trans import InstanceTrans, VirtualInstanceTrans
@@ -170,37 +169,6 @@ class Instance(SQLModel, Transformable, table=True):
         """Convert a simple micrometer transform to an integer placement."""
         self.cplx_trans = kdb.ICplxTrans(kdb.DCplxTrans(value), dbu=settings.dbu)
 
-    @overload
-    def connect(
-        self,
-        port: str | Port | None,
-        other: Port,
-        *,
-        mirror: bool = False,
-        allow_width_mismatch: bool | None = None,
-        allow_layer_mismatch: bool | None = None,
-        allow_type_mismatch: bool | None = None,
-        allow_cross_section_mismatch: bool | None = None,
-        use_mirror: bool | None = None,
-        use_angle: bool | None = None,
-    ) -> Self: ...
-
-    @overload
-    def connect(
-        self,
-        port: str | Port | None,
-        other: Instance | VirtualInstance,
-        other_port_name: str | int | tuple[int | str, int, int] | None,
-        *,
-        mirror: bool = False,
-        allow_width_mismatch: bool | None = None,
-        allow_layer_mismatch: bool | None = None,
-        allow_type_mismatch: bool | None = None,
-        allow_cross_section_mismatch: bool | None = None,
-        use_mirror: bool | None = None,
-        use_angle: bool | None = None,
-    ) -> Self: ...
-
     def connect(
         self,
         port: str | tuple[str, int, int],
@@ -215,7 +183,7 @@ class Instance(SQLModel, Transformable, table=True):
         use_mirror: bool | None = None,
         use_angle: bool | None = None,
     ) -> Self:
-        """Align an instance port to a target port and commit the placement.
+        """Align an instance port and commit the placement when session-attached.
 
         Args:
             port: Source port name or a tuple of name and two array indices.
@@ -239,102 +207,15 @@ class Instance(SQLModel, Transformable, table=True):
 
         Raises:
             ValueError: If a target instance is supplied without a port name or a
-                supplied array index exceeds its upper bound.
+                array index is out of bounds or the virtual target port is off-grid.
             NoResultFound: If a named port does not exist.
         """
-        if isinstance(other, VirtualInstance) or (
-            isinstance(other, InstancePort)
-            and isinstance(other.instance, VirtualInstance)
-        ):
-            session = get_context_session(self)
-            _connect_precise(
-                self, port, other, other_port_name, mirror, use_mirror, use_angle
-            )
+        _connect_precise(
+            self, port, other, other_port_name, mirror, use_mirror, use_angle
+        )
+        session = object_session(self)
+        if session is not None:
             session.commit()
-            return self
-        if allow_width_mismatch is None:
-            allow_width_mismatch = settings.allow_width_mismatch
-        if allow_layer_mismatch is None:
-            allow_layer_mismatch = settings.allow_layer_mismatch
-        if allow_type_mismatch is None:
-            allow_type_mismatch = settings.allow_type_mismatch
-        if allow_cross_section_mismatch is None:
-            allow_cross_section_mismatch = settings.allow_cross_section_mismatch
-        if use_mirror is None:
-            use_mirror = settings.connect_use_mirror
-        if use_angle is None:
-            use_angle = settings.connect_use_angle
-
-        if isinstance(other, Instance):
-            if other_port_name is None:
-                raise ValueError(
-                    "If the instance and port are given as "
-                    r"\`instance\`, \`port_name\`,"
-                    " port_name must not be None"
-                )
-            if isinstance(other_port_name, str):
-                op = other.get_port(other_port_name)
-            else:
-                op = other.get_port(*other_port_name)
-        else:
-            op = other
-        p = self.get_port(port) if isinstance(port, str) else self.get_port(*port)
-        p_istrans = isinstance(p.transformation, kdb.Trans)
-        op_istrans = isinstance(op.transformation, kdb.Trans)
-        if p_istrans and op_istrans:
-            conn_trans = kdb.Trans.M90 if mirror else kdb.Trans.R180
-            match (use_mirror, use_angle):
-                case True, True:
-                    trans = op.trans * conn_trans * p.trans.inverted()
-                case False, True:
-                    conn_trans = (
-                        kdb.Trans.M90
-                        if mirror ^ self.trans.mirror ^ p.trans.mirror
-                        else kdb.Trans.R180
-                    )
-                    op_trans = op.trans
-                    op_trans.mirror = False
-                    trans = op_trans * conn_trans * p.trans.inverted()
-                case False, False:
-                    trans = kdb.Trans(op.trans.disp - p.trans.disp)
-                case True, False:
-                    trans = kdb.Trans(op.trans.disp - p.trans.disp)
-                case _:
-                    raise NotImplementedError("This shouldn't happen")
-            self.trans = trans
-        else:
-            dconn_trans = kdb.DCplxTrans.M90 if mirror else kdb.DCplxTrans.R180
-            match (use_mirror, use_angle):
-                case True, True:
-                    dcplx_trans = (
-                        op.dcplx_trans * dconn_trans * p.dcplx_trans.inverted()
-                    )
-                case False, True:
-                    dconn_trans = (
-                        kdb.DCplxTrans.M90
-                        if mirror ^ self.dcplx_trans.mirror ^ p.dcplx_trans.mirror
-                        else kdb.DCplxTrans.R180
-                    )
-                    op_dcplx_trans = op.dcplx_trans
-                    op_dcplx_trans.mirror = False
-                    dcplx_trans = (
-                        op_dcplx_trans * dconn_trans * p.dcplx_trans.inverted()
-                    )
-                case False, False:
-                    dcplx_trans = kdb.DCplxTrans(
-                        op.dcplx_trans.disp - p.dcplx_trans.disp
-                    )
-                case True, False:
-                    dcplx_trans = kdb.DCplxTrans(
-                        op.dcplx_trans.disp - p.dcplx_trans.disp
-                    )
-                case _:
-                    raise NotImplementedError("This shouldn't happen")
-            self.dcplx_trans = dcplx_trans
-        session = get_context_session(self)
-        session.add(self)
-        session.commit()
-
         return self
 
 
@@ -566,9 +447,21 @@ def _connect_precise(
         args = (
             (other_port_name,) if isinstance(other_port_name, str) else other_port_name
         )
-        target = other.get_port(*args).dcplx_trans
+        target_port = other.get_port(*args)
     else:
-        target = other.dcplx_trans
+        target_port = other
+    target = target_port.dcplx_trans
+    if (
+        isinstance(instance, Instance)
+        and isinstance(target_port, InstancePort)
+        and isinstance(target_port.instance, VirtualInstance)
+    ):
+        dbu = settings.dbu
+        grid_target = kdb.ICplxTrans(target, dbu=dbu)
+        if grid_target.disp.to_dtype(dbu) != target.disp:
+            raise ValueError(
+                f"Virtual target port {target_port.name!r} is off the DBU grid"
+            )
     args = (port,) if isinstance(port, str) else port
     source = instance.get_port(*args).dcplx_trans
     current = instance.dcplx_trans

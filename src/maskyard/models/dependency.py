@@ -7,9 +7,9 @@ from typing import TYPE_CHECKING
 from sqlalchemy.orm import relationship
 from sqlmodel import Field, Relationship, Session, SQLModel, col, select
 
-from .cell import Cell
+from .cell import Cell, VirtualCell
 from .path import PathType
-from .pcell import PCell
+from .pcell import PCell, VirtualPCell
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -26,6 +26,9 @@ class Dependency(SQLModel, table=True):
 
     pcells: list[PCell] = Relationship(
         sa_relationship=relationship("PCell", back_populates="dependency")
+    )
+    virtual_pcells: list[VirtualPCell] = Relationship(
+        sa_relationship=relationship("VirtualPCell", back_populates="dependency")
     )
     creation_time: datetime = Field(default_factory=_utc_now)
     update_time: datetime = Field(
@@ -45,19 +48,29 @@ def find_and_clean_changed_dependencies(session: Session) -> None:
         if file_hash != dependency.file_hash:
             changed.append((dependency, file_hash))
 
-    if not changed:
-        return
+    if changed:
+        refresh_dependencies(session, changed)
+        session.commit()
 
+
+def refresh_dependencies(
+    session: Session, changed: list[tuple[Dependency, str]]
+) -> None:
+    """Stage eviction for both factory types and record the new source hashes."""
     dependency_ids = [dependency.id for dependency, _ in changed]
     generated_cells = session.exec(
         select(Cell)
         .join(PCell, col(Cell.pcell_id) == col(PCell.id))
         .where(col(PCell.dependency_id).in_(dependency_ids))
     ).all()
+    generated_virtual_cells = session.exec(
+        select(VirtualCell)
+        .join(VirtualPCell, col(VirtualCell.pcell_id) == col(VirtualPCell.id))
+        .where(col(VirtualPCell.dependency_id).in_(dependency_ids))
+    ).all()
     with session.no_autoflush:
-        for cell in generated_cells:
+        for cell in [*generated_cells, *generated_virtual_cells]:
             session.delete(cell)
 
     for dependency, file_hash in changed:
         dependency.file_hash = file_hash
-    session.commit()

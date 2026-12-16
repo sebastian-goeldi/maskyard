@@ -41,6 +41,11 @@ def _check_acyclic(
     checked.add(key)
 
 
+def validate_source_hierarchy(root: Cell | VirtualCell) -> None:
+    """Check for hierarchy cycles and validate virtual array pitches."""
+    _check_acyclic(root, set(), set())
+
+
 def _offsets(instance: Instance | VirtualInstance) -> Iterator[kdb.DVector]:
     if isinstance(instance, Instance):
         a = instance.a.to_dtype(settings.dbu)
@@ -217,6 +222,6 @@ def materialize_virtual_instances(root: Cell) -> list[Instance]:
             created.append(row)
 
     with session.no_autoflush if session is not None else nullcontext():
-        _check_acyclic(root, set(), set())
+        validate_source_hierarchy(root)
         visit(root)
     return created

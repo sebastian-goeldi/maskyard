@@ -8,7 +8,10 @@ from sqlalchemy.exc import IntegrityError
 
 import maskyard as my
 from maskyard import engine as database
-from maskyard.materialization import validate_virtual_instances
+from maskyard.materialization import (
+    materialize_virtual_instances,
+    validate_virtual_instances,
+)
 from maskyard.models.cell import create_cell
 
 LAYER = my.kdb.LayerInfo(1, 0)
@@ -49,11 +52,11 @@ def test_virtual_hierarchy_round_trip(test_engine: Engine) -> None:
         assert nested.instances[0].parent is nested
         assert root.virtual_instances[0].parent is root
         assert isinstance(nested.instances[0].cell, my.Cell)
-        generated = root.materialize_virtual_instances()
+        generated = materialize_virtual_instances(root)
         assert len(generated) == 2
         assert generated[0].cell is root.virtual_instances[0].cell
         assert generated[0].cell.virtual_delta is None
-        assert root.materialize_virtual_instances() == []
+        assert materialize_virtual_instances(root) == []
         row = generated[1]
         assert (row.a, row.b, row.na, row.nb) == (
             my.kdb.Vector(8000, 0),
@@ -82,7 +85,7 @@ def test_virtual_hierarchy_round_trip(test_engine: Engine) -> None:
         session.delete(row)
         session.commit()
         assert session.get(my.VirtualInstance, source.id) is source
-        assert len(root.materialize_virtual_instances()) == 1
+        assert len(materialize_virtual_instances(root)) == 1
         session.rollback()
         assert source.instance is None
 
@@ -176,7 +179,7 @@ def test_virtual_ports_preserve_subgrid_connections(test_engine: Engine) -> None
         source.connect(("p", 1, 0), target, "p")
         assert source.get_port("p", 1).dcplx_trans.disp.x == pytest.approx(2)
         assert source.get_port("p", 2).dcplx_trans.disp.x == pytest.approx(1.999)
-        generated = root.materialize_virtual_instances()
+        generated = materialize_virtual_instances(root)
         session.commit()
         assert generated[0].get_port("p", 1).dcplx_trans.disp.x == pytest.approx(2)
 
@@ -257,7 +260,7 @@ def test_writer_round_trips_a_materialized_array(test_engine: Engine) -> None:
         na=2,
         nb=1,
     )
-    row = root.materialize_virtual_instances()[0]
+    row = materialize_virtual_instances(root)[0]
     expected_delta = row.cell.virtual_delta
     writer = my.CellWriter(test_engine)
     try:
@@ -288,7 +291,7 @@ def test_transform_rejects_materialized_virtual_instances(
             source, trans=my.kdb.DCplxTrans(1, 25, False, 0.0004, 0)
         )
         root.transform(my.kdb.Trans.R90)
-        root.materialize_virtual_instances()
+        materialize_virtual_instances(root)
         if persisted:
             session.commit()
 
@@ -302,3 +305,134 @@ def test_transform_rejects_materialized_virtual_instances(
         assert root.geometry.kdb_cell.bbox() == shapes
         assert root.virtual_instances[0].dcplx_trans == virtual_trans
         assert root.instances[0].cplx_trans == regular_trans
+
+
+@pytest.mark.parametrize("use_writer", [False, True])
+def test_virtual_pcell_persists_virtual_root(
+    test_engine: Engine, use_writer: bool
+) -> None:
+    from sqlmodel import select
+
+    from maskyard.models.pcell import PCell, VirtualPCell
+
+    pdk = my.Pdk(name="virtual_factory")
+
+    @pdk.vpcell(use_writer=use_writer)
+    def device(width: float = 0.25) -> my.VirtualCell:
+        cell = pdk.create_virtual_cell(persist=not use_writer)
+        cell.info["description"] = "virtual"
+        child = my.create_virtual_cell("child", persist=not use_writer)
+        child.shapes(LAYER).insert(my.kdb.DBox(0, 0, width, 1))
+        cell.add_instance(child, trans=my.kdb.DCplxTrans(0.0004, 0))
+        return cell
+
+    with database.session_context() as session:
+        saved = device()
+        saved_id = saved.id
+        assert saved_id is not None
+        assert device(width=0.25) is saved
+        assert saved.pdk is not None
+        assert saved.pdk.name == "virtual_factory"
+        assert saved.info["description"] == "virtual"
+        assert saved.parameters["width"] == 0.25
+        assert saved.parameter_units["width"] == "float"
+        assert session.exec(select(PCell)).all() == []
+        assert session.exec(select(VirtualPCell)).one().id == saved.pcell_id
+        assert session.exec(select(my.Cell)).all() == []
+    with database.session_context() as session:
+        loaded = device(0.25)
+        assert loaded is session.get(my.VirtualCell, saved_id)
+        assert loaded.instances[0].dcplx_trans.disp.x == pytest.approx(0.0004)
+        root = create_cell("materialized")
+        root.add_virtual_instance(loaded)
+        assert len(materialize_virtual_instances(root)) == 1
+
+
+@pytest.mark.parametrize("virtual_source", [False, True])
+@pytest.mark.parametrize("virtual_target", [False, True])
+@pytest.mark.parametrize("port_api", [False, True])
+@pytest.mark.parametrize(
+    ("use_angle", "mirror", "orientation"),
+    [(True, False, 180), (True, True, 180), (False, False, 0)],
+)
+def test_connect_instance_port_pairs(
+    test_engine: Engine,
+    virtual_source: bool,
+    virtual_target: bool,
+    port_api: bool,
+    use_angle: bool,
+    mirror: bool,
+    orientation: int,
+) -> None:
+    from maskyard.models.enclosure import get_or_create_enclosure
+
+    with database.session_context() as session:
+        layer = my.Layer(layer=1, datatype=0)
+        enclosure = get_or_create_enclosure(
+            session, main_layer=layer, definition={}, name="connect"
+        )
+        section = my.SymmetricCrossSection(
+            enclosure=enclosure, canonical_name="connect", width=100, layer=layer
+        )
+        regular = create_cell("regular")
+        regular.attach_port("p", section, trans=my.kdb.Trans(100, 0))
+        virtual = my.create_virtual_cell("virtual")
+        virtual.attach_port("p", section, trans=my.kdb.Trans(100, 0))
+        session.commit()
+
+        parent = create_cell("parent", persist=False)
+        if virtual_source:
+            source = parent.add_virtual_instance(
+                virtual,
+                trans=my.kdb.DCplxTrans(0.5, 0),
+                a=my.kdb.DVector(0.1, 0),
+                na=2,
+                nb=1,
+            )
+        else:
+            source = parent.add_instance(
+                regular,
+                trans=my.kdb.Trans(500, 0),
+                a=my.kdb.Vector(100, 0),
+                na=2,
+                nb=1,
+            )
+        if virtual_target:
+            target = parent.add_virtual_instance(
+                virtual, trans=my.kdb.DCplxTrans(1.9, 0)
+            )
+        else:
+            target = parent.add_instance(regular, trans=my.kdb.Trans(1900, 0))
+        source_port = source.get_port("p", 1)
+        target_port = target.get_port("p")
+        if port_api:
+            assert (
+                source_port.connect(target_port, mirror=mirror, use_angle=use_angle)
+                is source_port
+            )
+        else:
+            assert (
+                source.connect(
+                    ("p", 1, 0), target, "p", mirror=mirror, use_angle=use_angle
+                )
+                is source
+            )
+        assert source_port.dcenter == pytest.approx(target_port.dcenter)
+        assert source_port.orientation == pytest.approx(orientation)
+        assert source_port.dcplx_trans.is_mirror() is mirror
+
+        if not virtual_source and virtual_target:
+            target.dcplx_trans = my.kdb.DCplxTrans(1.9, 0)
+            virtual.get_port("p").dcplx_trans = my.kdb.DCplxTrans(0.1004, 0)
+            session.add(parent)
+            session.flush()
+            before = source.dcplx_trans
+            with pytest.raises(ValueError, match="off the DBU grid"):
+                if port_api:
+                    source_port.connect(target_port, use_angle=False)
+                else:
+                    source.connect(("p", 1, 0), target, "p", use_angle=False)
+            assert source.dcplx_trans == before
+            session.rollback()
+            assert parent.id is not None
+            assert session.get(my.Cell, parent.id) is None

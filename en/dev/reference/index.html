@@ -2039,7 +2039,7 @@ identity.</p>
 
 
 <h3 id="maskyard.Cell.create_port" class="doc doc-heading">
-            <code class="highlight language-python"><span class="n">create_port</span><span class="p">(</span><span class="n">name</span><span class="p">,</span> <span class="n">cross_section</span><span class="p">,</span> <span class="n">info</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">trans</span><span class="o">=</span><span class="n">kdb</span><span class="o">.</span><span class="n">Trans</span><span class="o">.</span><span class="n">R0</span><span class="p">)</span></code>
+            <code class="highlight language-python"><span class="n">create_port</span><span class="p">(</span><span class="n">name</span><span class="p">,</span> <span class="n">cross_section</span><span class="p">,</span> <span class="n">info</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">trans</span><span class="o">=</span><span class="n">kdb</span><span class="o">.</span><span class="n">Trans</span><span class="o">.</span><span class="n">R0</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">port_type</span><span class="p">)</span></code>
 
 </h3>
 
@@ -2087,6 +2087,22 @@ cross_section is a string.</p>
             <td>
               <div class="doc-md-description">
                 <p>Cross-section object, or a string to request a name lookup.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>port_type</code>
+            </td>
+            <td>
+                  <code><span title="str">str</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>Explicit PDK port type, such as "electrical".</p>
               </div>
             </td>
             <td>
@@ -2193,7 +2209,7 @@ cross_section is a string.</p>
 
 
 <h3 id="maskyard.Cell.attach_port" class="doc doc-heading">
-            <code class="highlight language-python"><span class="n">attach_port</span><span class="p">(</span><span class="n">name</span><span class="p">,</span> <span class="n">cross_section</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">trans</span><span class="o">=</span><span class="n">kdb</span><span class="o">.</span><span class="n">Trans</span><span class="o">.</span><span class="n">R0</span><span class="p">)</span></code>
+            <code class="highlight language-python"><span class="n">attach_port</span><span class="p">(</span><span class="n">name</span><span class="p">,</span> <span class="n">cross_section</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">port_type</span><span class="p">,</span> <span class="n">trans</span><span class="o">=</span><span class="n">kdb</span><span class="o">.</span><span class="n">Trans</span><span class="o">.</span><span class="n">R0</span><span class="p">)</span></code>
 
 </h3>
 
@@ -2240,6 +2256,22 @@ cross_section is a string.</p>
             <td>
               <div class="doc-md-description">
                 <p>Cross section that defines the port.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>port_type</code>
+            </td>
+            <td>
+                  <code><span title="str">str</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>Explicit PDK port type, such as "optical".</p>
               </div>
             </td>
             <td>
@@ -3160,7 +3192,7 @@ requested.</p>
 
     <div class="doc doc-contents first">
             <p class="doc doc-class-bases">
-              Bases: <code><span title="sqlmodel.SQLModel">SQLModel</span></code>, <code><span title="maskyard.models.port._StoredPort">_StoredPort</span></code></p>
+              Bases: <code><span title="maskyard.models.port._PortFields">_PortFields</span></code>, <code><span title="maskyard.models.port._StoredPort">_StoredPort</span></code></p>
 
 
 

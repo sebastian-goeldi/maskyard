@@ -839,6 +839,7 @@
 
 <h1 id="hierarchy-and-ports">Hierarchy and ports</h1>
 <p>An instance places a child cell in a parent. Use <code>parent.add_instance(child, name="first", trans=kdb.Trans(200, 0))</code> to reuse the child geometry with a translation of 200 DBU along x. Each instance can have its own name and transform.</p>
+<p>Supply a required string such as <code>port_type="optical"</code> or <code>port_type="electrical"</code> when creating a port. Your PDK can define its own types.</p>
 <p>A cell port identifies a connection point and uses a transform to describe its position and orientation. A symmetric cross-section describes the port's width, layer, and enclosure. Ports on an instance reflect the placement of that instance in its parent. Use <code>cell.get_port(name)</code> and <code>cell.get_instance(name)</code> to retrieve named objects.</p>
 <p>See <a href="../../how-to/batched-writes/">batched writes</a> for saving an entire cell hierarchy in one transaction.</p>
 

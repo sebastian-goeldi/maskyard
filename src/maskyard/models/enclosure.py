@@ -150,7 +150,10 @@ class Enclosure(SQLModel, table=True):
     __table_args__ = (
         UniqueConstraint("main_layer_id", "definition"),
         UniqueConstraint("name"),
-        CheckConstraint("json_valid(definition)"),
+        CheckConstraint("json_valid(definition)").ddl_if(dialect="sqlite"),
+        CheckConstraint("CAST(definition AS JSON) IS NOT NULL").ddl_if(
+            dialect="postgresql"
+        ),
     )
 
     id: int | None = Field(default=None, primary_key=True)

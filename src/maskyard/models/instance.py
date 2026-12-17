@@ -210,7 +210,7 @@ class Instance(SQLModel, Transformable, table=True):
                 array index is out of bounds or the virtual target port is off-grid.
             NoResultFound: If a named port does not exist.
         """
-        _connect_precise(
+        _align_instance_port(
             self, port, other, other_port_name, mirror, use_mirror, use_angle
         )
         session = object_session(self)
@@ -380,7 +380,7 @@ class VirtualInstance(SQLModel, Transformable, table=True):
         use_mirror: bool | None = None,
         use_angle: bool | None = None,
     ) -> Self:
-        _connect_precise(
+        _align_instance_port(
             self, port, other, other_port_name, mirror, use_mirror, use_angle
         )
         return self
@@ -432,7 +432,7 @@ def _grid_array_vectors(
     return a_grid, b_grid
 
 
-def _connect_precise(
+def _align_instance_port(
     instance: Instance | VirtualInstance,
     port: str | tuple[str, int, int],
     other: Instance | VirtualInstance | Port,

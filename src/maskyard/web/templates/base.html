@@ -55,6 +55,14 @@
                href="{{ url_for('build_page') }}">Build PCell</a>
           </li>
           {% endif %}
+          {% if request.app.state.jobs_mode %}
+          <li class="nav-item"><a class="nav-link{% if active_page == 'history' %} active{% endif %}" href="{{ url_for('build_history') }}">Build history</a></li>
+          {% endif %}
+          {% if request.app.state.dashboard_url %}
+          <li class="nav-item">
+            <a class="nav-link" href="{{ request.app.state.dashboard_url }}">Ray dashboard</a>
+          </li>
+          {% endif %}
         </ul>
         <div class="dropdown" id="theme-control" hidden>
           <button class="btn btn-outline-secondary btn-sm dropdown-toggle" id="theme-toggle"

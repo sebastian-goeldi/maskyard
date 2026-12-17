@@ -24,7 +24,9 @@
       if (!input.hasAttribute("data-required") && input.value === defaults.get(input)) continue;
       if (kind !== "str" && input.value === "") continue;
       let value;
-      if (kind === "int") {
+      if (kind === "json") {
+        value = JSON.stringify(JSON.parse(input.value));
+      } else if (kind === "int") {
         if (!/^[+-]?\d+$/.test(input.value)) {
           throw new Error(`${input.labels[0].textContent} must be entered as a whole number.`);
         }
@@ -53,6 +55,14 @@
     return data;
   }
 
+  document.getElementById("pcell-search").addEventListener("input", (event) => {
+    const query = event.target.value.toLowerCase();
+    for (const option of select.options) option.hidden = ![option.text, option.parentElement.label || ""].join(" ").toLowerCase().includes(query);
+    const match = Array.from(select.options).find(option => !option.hidden);
+    submit.disabled = !match;
+    if (match) select.value = match.value;
+    showParameters();
+  });
   select.addEventListener("change", showParameters);
   showParameters();
   form.addEventListener("submit", async (event) => {
@@ -74,7 +84,8 @@
       });
       const statusUrl = form.dataset.statusUrl.replace(/__job__$/, job.id);
       while (job.status === "queued" || job.status === "running") {
-        status.textContent = job.status === "queued" ? "Build queued…" : "Building PCell…";
+        status.textContent = job.shared_with ? "Following an identical build…" :
+          job.status === "queued" ? "Build queued…" : "Building PCell…";
         await new Promise((resolve) => setTimeout(resolve, 500));
         job = await request(statusUrl, { cache: "no-store" });
       }

@@ -8,7 +8,7 @@ from sys import modules
 from threading import Event
 from time import monotonic, sleep
 from types import SimpleNamespace
-from typing import Annotated, cast
+from typing import Annotated, Literal, cast
 
 import pytest
 from annotated_types import Unit
@@ -17,7 +17,7 @@ from sqlalchemy.engine import Engine
 
 from maskyard import Cell, Pdk, get_or_create_pdk, kdb
 from maskyard.engine import get_session
-from maskyard.typing import dbu
+from maskyard.typing import dbu, um
 from maskyard.writer import shutdown_writer
 
 pytest.importorskip("fastapi")
@@ -129,7 +129,7 @@ def test_build_opens_saved_variant_and_validates_parameters(
         assert client.get(f"/api/builds/{submission.json()['id']}").status_code == 404
 
 
-def test_factory_rejects_unsupported_builders(
+def test_create_app_rejects_unsupported_builders(
     test_engine: Engine,
 ) -> None:
     pdk = Pdk(name="viewer")
@@ -291,3 +291,31 @@ def test_build_queue_saturates_recovers_and_evicts_completed_jobs(
         assert wait_for_build(client, third.json()["id"]).status == "succeeded"
         assert client.get(f"/api/builds/{running_id}").status_code == 404
         assert client.get(f"/api/builds/{queued_id}").status_code == 200
+
+
+def test_optional_dimensions_and_pair() -> None:
+    from maskyard.web.builds import PCellForm
+
+    def bend(
+        radius: float | None = None, size: tuple[float, float] = (5.0, 2.0)
+    ) -> Cell:
+        raise AssertionError
+
+    form = PCellForm("bend", bend)
+    assert form.validate({"size": [1, 2]}) == {"size": (1.0, 2.0), "radius": None}
+
+
+def test_nullable_dimensions_and_choice_fields() -> None:
+
+    from pydantic import ValidationError
+
+    from maskyard.web.builds import PCellForm
+
+    def wire(width: um | None = None, layer: Literal["a", "b"] = "a") -> Cell:
+        raise AssertionError
+
+    form = PCellForm("wire", wire)
+    assert form.parameters[0].unit == "um"
+    assert form.parameters[1].choices == ("a", "b")
+    with pytest.raises(ValidationError):
+        form.validate({"layer": "absent"})

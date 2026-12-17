@@ -225,6 +225,9 @@ def _enable_sqlite_foreign_keys(dbapi_connection: object, _record: object) -> No
         autocommit = dbapi_connection.autocommit
         dbapi_connection.autocommit = True
         try:
+            dbapi_connection.execute(f"PRAGMA busy_timeout = {settings.sqlite_busy_timeout_ms}")
+            if settings.sqlite_wal:
+                dbapi_connection.execute("PRAGMA journal_mode = WAL")
             dbapi_connection.execute("PRAGMA foreign_keys = ON")
         finally:
             dbapi_connection.autocommit = autocommit
@@ -284,7 +287,7 @@ def _stored_schema_version(connection: Connection, tables: set[str]) -> int | No
 def _virtual_schema_matches(connection: Connection) -> bool:
     """Check the virtual materialization columns and placement cascades."""
     inspector = inspect(connection)
-    for name in ("cell", "instance"):
+    for name in ("cell", "instance", "cellport", "virtualcellport"):
         stored_columns = {column["name"] for column in inspector.get_columns(name)}
         if stored_columns != set(SQLModel.metadata.tables[name].columns.keys()):
             return False

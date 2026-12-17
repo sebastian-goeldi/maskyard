@@ -12,7 +12,7 @@ from maskyard.models.enclosure import get_or_create_enclosure
 
 def test_port_transform_methods(test_engine: Engine) -> None:
     create_db_and_tables(dbu=0.002)
-    port = CellPort(name="p", transformation=kdb.Trans(3, 4))
+    port = CellPort(name="p", port_type="optical", transformation=kdb.Trans(3, 4))
 
     assert port.move((1, 2), (2, 4)).movex(3).movey(7, 2) is port
     assert port.center == (7, 1)
@@ -61,7 +61,7 @@ def test_instance_transform_moves_array_in_parent_coordinates(
     assert instance.bbox() == kdb.Box(11, 6, 24, 18)
     assert child.bbox() == kdb.Box(0, 0, 2, 3)
 
-    port = CellPort(name="p", transformation=kdb.Trans(1, 2))
+    port = CellPort(name="p", port_type="optical", transformation=kdb.Trans(1, 2))
     derived = InstancePort(instance=instance, cell_port=port, ia=1, ib=2)
     assert derived.center == (23, 17)
     assert derived.mirror
@@ -93,7 +93,7 @@ def test_cell_transform_persists_shapes_ports_and_placements(
         )
         top = create_cell("top", persist=False)
         top.shapes(kdb.LayerInfo(1, 0)).insert(kdb.Box(0, 0, 2, 3))
-        top.attach_port("p", cross_section, trans=kdb.Trans(1, 2))
+        top.attach_port("p", cross_section, port_type="optical", trans=kdb.Trans(1, 2))
         top.add_instance(create_cell("child", persist=False), trans=kdb.Trans(10, 4))
         session.add(top)
         session.commit()

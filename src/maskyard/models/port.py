@@ -26,6 +26,9 @@ class Port(ABC):
         def name(self) -> str: ...
 
         @property
+        def port_type(self) -> str: ...
+
+        @property
         def transformation(self) -> kdb.Trans | kdb.DCplxTrans: ...
 
     @property
@@ -70,6 +73,7 @@ class Port(ABC):
 
         cell_port = CellPort(
             name=self.name,
+            port_type=self.port_type,
             transformation=self.transformation,
             cell_id=None,  # ty: ignore[invalid-argument-type]
             cross_section_id=self.cross_section.id,  # ty: ignore[invalid-argument-type]
@@ -343,7 +347,16 @@ class _StoredPort(Port, Transformable):
         return self.transformed()
 
 
-class CellPort(SQLModel, _StoredPort, table=True):
+class _PortFields(SQLModel):
+    port_type: str
+
+    def model_post_init(self, context: object) -> None:
+        # SQLModel table constructors otherwise bypass required-field validation.
+        if not isinstance(getattr(self, "port_type", None), str):
+            raise TypeError("port_type must be an explicit string")
+
+
+class CellPort(_PortFields, _StoredPort, table=True):
     model_config = SQLModelConfig(arbitrary_types_allowed=True)
 
     id: int | None = Field(default=None, primary_key=True)
@@ -360,7 +373,7 @@ class CellPort(SQLModel, _StoredPort, table=True):
     cross_section: SymmetricCrossSection = Relationship()
 
 
-class VirtualCellPort(SQLModel, _StoredPort, table=True):
+class VirtualCellPort(_PortFields, _StoredPort, table=True):
     model_config = SQLModelConfig(arbitrary_types_allowed=True)
 
     id: int | None = Field(default=None, primary_key=True)
@@ -405,6 +418,10 @@ class InstancePort(Port):
     @property
     def name(self) -> str:
         return self.cell_port.name
+
+    @property
+    def port_type(self) -> str:
+        return self.cell_port.port_type
 
     @property
     def cross_section(self) -> SymmetricCrossSection:

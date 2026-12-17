@@ -197,3 +197,33 @@ def test_cache_without_placement_cascades_is_rebuilt(test_engine: Engine) -> Non
     with Session(test_engine) as session:
         assert session.exec(select(oas.Cell)).all() == []
         assert session.connection().exec_driver_sql("PRAGMA foreign_keys").scalar() == 1
+
+
+@pytest.mark.parametrize("table", ["cellport", "virtualcellport"])
+def test_cache_without_port_type_is_rebuilt(test_engine: Engine, table: str) -> None:
+    database.create_db_and_tables()
+    with test_engine.begin() as connection:
+        connection.exec_driver_sql(f"ALTER TABLE {table} DROP COLUMN port_type")
+    test_engine.dispose()
+    with pytest.warns(RuntimeWarning, match="purging the cache"):
+        columns = inspect(test_engine).get_columns(table)
+    assert any(c["name"] == "port_type" and not c["nullable"] for c in columns)
+
+
+@pytest.mark.parametrize(("override", "expected"), [(None, "wal"), ("false", "delete")])
+def test_sqlite_journal_mode(
+    test_engine: Engine,
+    monkeypatch: pytest.MonkeyPatch,
+    override: str | None,
+    expected: str,
+) -> None:
+    from maskyard.config import Settings
+
+    if override is None:
+        monkeypatch.delenv("MASKYARD_SQLITE_WAL", raising=False)
+    else:
+        monkeypatch.setenv("MASKYARD_SQLITE_WAL", override)
+    monkeypatch.setattr(database, "settings", Settings(_env_file=None))
+    with test_engine.connect() as connection:
+        mode = connection.exec_driver_sql("PRAGMA journal_mode").scalar_one()
+        assert mode == expected

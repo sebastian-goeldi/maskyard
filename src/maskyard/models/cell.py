@@ -363,7 +363,9 @@ class Cell(SQLModel, Transformable, table=True):
 
     def shapes(self, layer: kdb.LayerInfo) -> kdb.Shapes:
         """Return the mutable collection of local shapes on a layer."""
-        return self.geometry.kdb_cell.shapes(layer)
+        shapes = self.geometry.kdb_cell.shapes(layer)
+        flag_modified(self.geometry, "layout")
+        return shapes
 
     def fill(
         self,
@@ -492,6 +494,8 @@ class Cell(SQLModel, Transformable, table=True):
         cross_section: str | SymmetricCrossSection,
         info: dict[str, JSONSerializable] | None = None,
         trans: kdb.Trans | kdb.DCplxTrans = kdb.Trans.R0,
+        *,
+        port_type: str,
     ) -> CellPort:
         """Create a port on this cell and commit it.
 
@@ -499,6 +503,7 @@ class Cell(SQLModel, Transformable, table=True):
             name: Name assigned to the port. Also used for cross-section lookup when
                 cross_section is a string.
             cross_section: Cross-section object, or a string to request a name lookup.
+            port_type: Explicit PDK port type, such as "electrical".
             info: Optional metadata passed to the port constructor.
             trans: Placement as an integer or complex micrometer transform.
 
@@ -519,6 +524,7 @@ class Cell(SQLModel, Transformable, table=True):
         port = CellPort(
             name=name,
             cross_section=cross_section,
+            port_type=port_type,
             cell=self,
             transformation=trans,
             info=info,
@@ -532,6 +538,7 @@ class Cell(SQLModel, Transformable, table=True):
         name: str,
         cross_section: SymmetricCrossSection,
         *,
+        port_type: str,
         trans: kdb.Trans | kdb.DCplxTrans = kdb.Trans.R0,
     ) -> CellPort:
         """Attach a port without flushing or committing the session.
@@ -539,13 +546,17 @@ class Cell(SQLModel, Transformable, table=True):
         Args:
             name: Name assigned to the port.
             cross_section: Cross section that defines the port.
+            port_type: Explicit PDK port type, such as "optical".
             trans: Placement to copy into the new port.
 
         Returns:
             The new port attached to this cell.
         """
         port = CellPort(
-            name=name, cross_section=cross_section, transformation=trans.dup()
+            name=name,
+            cross_section=cross_section,
+            port_type=port_type,
+            transformation=trans.dup(),
         )
         self.ports.append(port)
         return port
@@ -562,6 +573,7 @@ class Cell(SQLModel, Transformable, table=True):
         """
         session = get_context_session(self)
         port = port.dup()
+        port.cell = self
         if name is not None:
             port.name = name
         session.add(port)
@@ -742,11 +754,13 @@ class VirtualCell(SQLModel, Transformable, table=True):
         name: str,
         cross_section: SymmetricCrossSection,
         *,
+        port_type: str,
         trans: kdb.Trans | kdb.DCplxTrans = kdb.Trans.R0,
     ) -> VirtualCellPort:
         port = VirtualCellPort(
             name=name,
             cross_section=cross_section,
+            port_type=port_type,
             transformation=as_double_transform(trans),
         )
         self.ports.append(port)

@@ -164,9 +164,11 @@ def test_virtual_ports_preserve_subgrid_connections(test_engine: Engine) -> None
             layer=layer,
         )
         regular = create_cell("regular")
-        regular.attach_port("p", cross_section)
+        regular.attach_port("p", cross_section, port_type="optical")
         virtual = my.create_virtual_cell("virtual")
-        virtual.attach_port("p", cross_section, trans=my.kdb.DCplxTrans(0.0003, 0))
+        virtual.attach_port(
+            "p", cross_section, port_type="optical", trans=my.kdb.DCplxTrans(0.0003, 0)
+        )
         root = create_cell("root")
         target = root.add_instance(regular, trans=my.kdb.Trans(2000, 0))
         source = root.add_virtual_instance(
@@ -181,6 +183,8 @@ def test_virtual_ports_preserve_subgrid_connections(test_engine: Engine) -> None
         assert source.get_port("p", 2).dcplx_trans.disp.x == pytest.approx(1.999)
         generated = materialize_virtual_instances(root)
         session.commit()
+        assert source.get_port("p", 1).port_type == "optical"
+        assert generated[0].get_port("p", 1).port_type == "optical"
         assert generated[0].get_port("p", 1).dcplx_trans.disp.x == pytest.approx(2)
 
 
@@ -315,7 +319,7 @@ def test_virtual_pcell_persists_virtual_root(
 
     from maskyard.models.pcell import PCell, VirtualPCell
 
-    pdk = my.Pdk(name="virtual_factory")
+    pdk = my.Pdk(name="virtual_pcell")
 
     @pdk.vpcell(use_writer=use_writer)
     def device(width: float = 0.25) -> my.VirtualCell:
@@ -332,7 +336,7 @@ def test_virtual_pcell_persists_virtual_root(
         assert saved_id is not None
         assert device(width=0.25) is saved
         assert saved.pdk is not None
-        assert saved.pdk.name == "virtual_factory"
+        assert saved.pdk.name == "virtual_pcell"
         assert saved.info["description"] == "virtual"
         assert saved.parameters["width"] == 0.25
         assert saved.parameter_units["width"] == "float"
@@ -375,9 +379,13 @@ def test_connect_instance_port_pairs(
             enclosure=enclosure, canonical_name="connect", width=100, layer=layer
         )
         regular = create_cell("regular")
-        regular.attach_port("p", section, trans=my.kdb.Trans(100, 0))
+        regular.attach_port(
+            "p", section, port_type="optical", trans=my.kdb.Trans(100, 0)
+        )
         virtual = my.create_virtual_cell("virtual")
-        virtual.attach_port("p", section, trans=my.kdb.Trans(100, 0))
+        virtual.attach_port(
+            "p", section, port_type="optical", trans=my.kdb.Trans(100, 0)
+        )
         session.commit()
 
         parent = create_cell("parent", persist=False)

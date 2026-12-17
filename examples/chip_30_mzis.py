@@ -170,8 +170,10 @@ def straight(length: float) -> Cell:
         raise ValueError("Straight length must be positive")
     cell = pdk.create_cell(persist=False)
     box(cell, WG, 0, -WIDTH / 2, length, WIDTH / 2)
-    cell.attach_port("o1", strip, trans=kdb.Trans(2, False, 0, 0))
-    cell.attach_port("o2", strip, trans=kdb.Trans(0, False, nm(length), 0))
+    cell.attach_port("o1", strip, port_type="optical", trans=kdb.Trans(2, False, 0, 0))
+    cell.attach_port(
+        "o2", strip, port_type="optical", trans=kdb.Trans(0, False, nm(length), 0)
+    )
     return cell
 
 
@@ -189,8 +191,13 @@ def bend_euler(radius: float = RADIUS) -> Cell:
     points = euler_bend_points(angle_amount=90, radius=radius)
     cell.shapes(WG).insert(to_dbu(kdb.DPath(points, WIDTH)))
     end = points[-1]
-    cell.attach_port("o1", strip, trans=kdb.Trans(2, False, 0, 0))
-    cell.attach_port("o2", strip, trans=kdb.Trans(1, False, nm(end.x), nm(end.y)))
+    cell.attach_port("o1", strip, port_type="optical", trans=kdb.Trans(2, False, 0, 0))
+    cell.attach_port(
+        "o2",
+        strip,
+        port_type="optical",
+        trans=kdb.Trans(1, False, nm(end.x), nm(end.y)),
+    )
     return cell
 
 
@@ -204,9 +211,15 @@ def mmi1x2() -> Cell:
     for y in (-PORT_Y, PORT_Y):
         taper(cell, 20, 26, y, 1.5, WIDTH)
         box(cell, WG, 26, y - WIDTH / 2, 30, y + WIDTH / 2)
-    cell.attach_port("o1", strip, trans=kdb.Trans(2, False, nm(-10), 0))
-    cell.attach_port("o2", strip, trans=kdb.Trans(0, False, nm(30), nm(PORT_Y)))
-    cell.attach_port("o3", strip, trans=kdb.Trans(0, False, nm(30), nm(-PORT_Y)))
+    cell.attach_port(
+        "o1", strip, port_type="optical", trans=kdb.Trans(2, False, nm(-10), 0)
+    )
+    cell.attach_port(
+        "o2", strip, port_type="optical", trans=kdb.Trans(0, False, nm(30), nm(PORT_Y))
+    )
+    cell.attach_port(
+        "o3", strip, port_type="optical", trans=kdb.Trans(0, False, nm(30), nm(-PORT_Y))
+    )
     return cell
 
 
@@ -237,8 +250,13 @@ def arm_transition(offset: float) -> Cell:
         name="bend_out",
         trans=kdb.Trans(1, True, nm(extent), nm(extent + vertical)),
     )
-    cell.attach_port("o1", strip, trans=kdb.Trans(2, False, 0, 0))
-    cell.attach_port("o2", strip, trans=kdb.Trans(0, False, nm(2 * extent), nm(offset)))
+    cell.attach_port("o1", strip, port_type="optical", trans=kdb.Trans(2, False, 0, 0))
+    cell.attach_port(
+        "o2",
+        strip,
+        port_type="optical",
+        trans=kdb.Trans(0, False, nm(2 * extent), nm(offset)),
+    )
     return cell
 
 
@@ -280,8 +298,15 @@ def mzi(delta_length: float) -> Cell:
             name=f"{branch}_fanin",
             trans=kdb.Trans(0, port_y < arm_y, nm(x2), nm(arm_y)),
         )
-    cell.attach_port("o1", strip, trans=kdb.Trans(2, False, nm(-10), 0))
-    cell.attach_port("o2", strip, trans=kdb.Trans(0, False, nm(COMBINER_X + 10), 0))
+    cell.attach_port(
+        "o1", strip, port_type="optical", trans=kdb.Trans(2, False, nm(-10), 0)
+    )
+    cell.attach_port(
+        "o2",
+        strip,
+        port_type="optical",
+        trans=kdb.Trans(0, False, nm(COMBINER_X + 10), 0),
+    )
     cell.info["delta_length_um"] = delta_length
     return cell
 
@@ -319,11 +344,13 @@ def chip() -> Cell:
         cell.attach_port(
             f"mzi_{index + 1:02d}_in",
             strip,
+            port_type="optical",
             trans=kdb.Trans(2, False, nm(x - 10), nm(y)),
         )
         cell.attach_port(
             f"mzi_{index + 1:02d}_out",
             strip,
+            port_type="optical",
             trans=kdb.Trans(0, False, nm(x + COMBINER_X + 10), nm(y)),
         )
     box(cell, OUTLINE, 0, 0, CHIP_WIDTH, 1)

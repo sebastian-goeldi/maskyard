@@ -1,4 +1,4 @@
-"""Coordinate PCell generation between local worker processes."""
+"""Coordinate PCell generation between worker processes."""
 
 from __future__ import annotations
 
@@ -12,6 +12,8 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from collections.abc import Generator
+
+    from sqlalchemy.engine import Engine
 
 _LOCK_DIRECTORY = Path(gettempdir()) / "maskyard-pcell-locks"
 
@@ -47,15 +49,27 @@ def identity(*parts: str) -> str:
 
 
 @contextmanager
-def generation_lock(key: str) -> Generator[None]:
-    """Hold a host-wide lock while checking and generating one cache entry.
+def generation_lock(key: str, engine: Engine | None = None) -> Generator[None]:
+    """Hold an exclusive lock while checking and generating one cache entry.
 
     Args:
         key: Digest identifying the cache entry or PCell registration.
+        engine: PostgreSQL coordinates workers across hosts when configured.
 
     Yields:
         None while the exclusive lock is held.
     """
+    if engine is not None and engine.dialect.name == "postgresql":
+        from sqlalchemy import text
+
+        # Use an independent transaction so PCell commits never release the lock.
+        lock_id = int.from_bytes(bytes.fromhex(key[:16]), signed=True)
+        with engine.connect() as connection:
+            connection.execute(
+                text("SELECT pg_advisory_xact_lock(:key)"), {"key": lock_id}
+            )
+            yield
+        return
     _LOCK_DIRECTORY.mkdir(mode=0o700, parents=True, exist_ok=True)
     with (_LOCK_DIRECTORY / f"{key}.lock").open("a+b") as lock_file:
         flock(lock_file, LOCK_EX)

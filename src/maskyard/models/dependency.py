@@ -36,6 +36,18 @@ class Dependency(SQLModel, table=True):
     )
 
 
+def source_hash(source: Path) -> str:
+    """Include configured shared geometry helpers in each PCell fingerprint."""
+    from ..config import settings
+
+    if settings.pcell_source_root is not None:
+        source = settings.pcell_source_root / source
+    digest = sha256(source.read_bytes())
+    for path in settings.pcell_dependencies:
+        digest.update(sha256(path.read_bytes()).digest())
+    return digest.hexdigest()
+
+
 def find_and_clean_changed_dependencies(session: Session) -> None:
     """Evict affected cells and commit the deletions and new hashes together.
 
@@ -43,8 +55,7 @@ def find_and_clean_changed_dependencies(session: Session) -> None:
     """
     changed: list[tuple[Dependency, str]] = []
     for dependency in session.exec(select(Dependency)).all():
-        with dependency.path.open("rb") as f:
-            file_hash = sha256(f.read()).hexdigest()
+        file_hash = source_hash(dependency.path)
         if file_hash != dependency.file_hash:
             changed.append((dependency, file_hash))
 
@@ -56,7 +67,7 @@ def find_and_clean_changed_dependencies(session: Session) -> None:
 def refresh_dependencies(
     session: Session, changed: list[tuple[Dependency, str]]
 ) -> None:
-    """Stage eviction for both factory types and record the new source hashes."""
+    """Stage eviction for PCells and VirtualPCells and record the new source hashes."""
     dependency_ids = [dependency.id for dependency, _ in changed]
     generated_cells = session.exec(
         select(Cell)

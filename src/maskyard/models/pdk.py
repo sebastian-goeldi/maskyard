@@ -6,7 +6,6 @@ import functools
 import inspect
 from collections.abc import Callable
 from functools import wraps
-from hashlib import sha256
 from operator import attrgetter
 from pathlib import Path
 from threading import RLock
@@ -32,7 +31,7 @@ from pydantic import PrivateAttr
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import object_session, relationship
-from sqlmodel import Field, Relationship, Session, SQLModel, select
+from sqlmodel import Field, Relationship, Session, SQLModel, col, select
 
 from ..engine import get_context_session, get_session
 from ..materialization import (
@@ -60,7 +59,7 @@ from .cell import (
 )
 from .cell import create_cell as _create_cell
 from .cross_section import SymmetricCrossSection
-from .dependency import Dependency, refresh_dependencies
+from .dependency import Dependency, refresh_dependencies, source_hash
 from .layer import LayerPair, LayerSpec, _LayerMap
 from .pcell import PCell, VirtualPCell
 
@@ -107,6 +106,8 @@ def _parameter_units(
         annotation = hints.get(name, parameter.annotation)
         if annotation is inspect.Parameter.empty:
             continue
+        if type(None) in get_args(annotation) and len(get_args(annotation)) == 2:
+            annotation = next(t for t in get_args(annotation) if t is not type(None))
         if get_origin(annotation) is Annotated:
             unit = get_args(annotation)[1]
             if isinstance(unit, Unit):
@@ -145,15 +146,16 @@ def _run_remote_pcell(
         database.engine = create_engine(database_url)
         database._initialized.clear()
         database._register_engine(database.engine)
-    pdk = get_or_create_pdk(pdk_name)
-    cell = pdk.pcell(
-        drop_params=drop_params,
-        type_serializers=type_serializers,
-        type_hints_serializer=type_hints_serializer,
-    )(pcell_function)(*args, **kwargs)
-    if cell.id is None:
-        raise RuntimeError("Remote PCell was not persisted")
-    return cell.id
+    with database.session_context():
+        pdk = get_or_create_pdk(pdk_name)
+        cell = pdk.pcell(
+            drop_params=drop_params,
+            type_serializers=type_serializers,
+            type_hints_serializer=type_hints_serializer,
+        )(pcell_function)(*args, **kwargs)
+        if cell.id is None:
+            raise RuntimeError("Remote PCell was not persisted")
+        return cell.id
 
 
 def _run_remote_vpcell(
@@ -177,15 +179,46 @@ def _run_remote_vpcell(
         database.engine = create_engine(database_url)
         database._initialized.clear()
         database._register_engine(database.engine)
-    pdk = get_or_create_pdk(pdk_name)
-    cell = pdk.vpcell(
-        drop_params=drop_params,
-        type_serializers=type_serializers,
-        type_hints_serializer=type_hints_serializer,
-    )(vpcell_function)(*args, **kwargs)
-    if cell.id is None:
-        raise RuntimeError("Remote virtual PCell was not persisted")
-    return cell.id
+    with database.session_context():
+        pdk = get_or_create_pdk(pdk_name)
+        cell = pdk.vpcell(
+            drop_params=drop_params,
+            type_serializers=type_serializers,
+            type_hints_serializer=type_hints_serializer,
+        )(vpcell_function)(*args, **kwargs)
+        if cell.id is None:
+            raise RuntimeError("Remote virtual PCell was not persisted")
+        return cell.id
+
+
+def _variant_key(
+    make_key: Callable[..., tuple[Hashable, ...]], params: Mapping[str, object]
+) -> tuple[Hashable, ...]:
+    """Use the same normalized parameters for submission, lookup and generation."""
+    # Pickle memoizes by object identity. JSON and cloudpickle preserve different
+    # string aliases, especially when a parameter name equals its default value.
+    # Share equal values with each other but keep them separate from field names.
+    strings = {}
+
+    def normalize(value: object) -> object:
+        if type(value) is str:
+            return strings.setdefault(value, (" " + value)[1:])
+        if type(value) is dict:
+            return {normalize(k): normalize(v) for k, v in value.items()}
+        if type(value) is list:
+            return [normalize(v) for v in value]
+        if type(value) is tuple:
+            return tuple(normalize(v) for v in value)
+        return value
+
+    return make_key(
+        **{
+            name: to_hashable(normalize(value))
+            if isinstance(value, _TO_HASHABLE)
+            else normalize(value)
+            for name, value in params.items()
+        }
+    )
 
 
 class RemotePCell[**PCellParams]:
@@ -198,6 +231,7 @@ class RemotePCell[**PCellParams]:
         database_url: str,
         signature: inspect.Signature,
         make_key: Callable[..., tuple[Hashable, ...]],
+        pcell_id: int,
         drop_params: tuple[str, ...],
         type_serializers: tuple[tuple[type | UnionType, _Serializer], ...],
         type_hints_serializer: _SerializerMap | None,
@@ -208,6 +242,7 @@ class RemotePCell[**PCellParams]:
         self._database_url = database_url
         self._signature = signature
         self._make_key = make_key
+        self._pcell_id = pcell_id
         self._drop_params = drop_params
         self._type_serializers = type_serializers
         self._type_hints_serializer = type_hints_serializer
@@ -215,6 +250,44 @@ class RemotePCell[**PCellParams]:
         self._lock = RLock()
         self.__name__ = get_function_name(pcell_function)
         self.__signature__ = signature
+
+    @property
+    def pcell_id(self) -> int:
+        """Registered identity in this database."""
+        return self._pcell_id
+
+    @property
+    def pdk_name(self) -> str:
+        return self._pdk_name
+
+    def variant_key(
+        self, *args: PCellParams.args, **kwargs: PCellParams.kwargs
+    ) -> bytes:
+        """Return the serialized key used by the persistent cache."""
+        bound = self._signature.bind(*args, **kwargs)
+        bound.apply_defaults()
+        return serialize_hashkey(_variant_key(self._make_key, bound.arguments))
+
+    def get_cached_cell(
+        self, *args: PCellParams.args, **kwargs: PCellParams.kwargs
+    ) -> Cell | None:
+        """Read a saved variant in the current session without starting Ray."""
+        key = self.variant_key(*args, **kwargs)
+        session = get_session()
+        with session.no_autoflush:
+            row = session.exec(
+                select(Cell, Dependency.path, Dependency.file_hash)
+                .join(PCell, col(Cell.pcell_id) == col(PCell.id))
+                .join(Dependency, col(PCell.dependency_id) == col(Dependency.id))
+                .where(Cell.pcell_id == self._pcell_id, Cell.hashkey == key)
+            ).one_or_none()
+            if row is None:
+                return None
+            cell, path, fingerprint = row
+            if source_hash(path) != fingerprint:
+                return None
+            validate_virtual_instances(cell)
+            return cell
 
     def remote(
         self, *args: PCellParams.args, **kwargs: PCellParams.kwargs
@@ -237,11 +310,7 @@ class RemotePCell[**PCellParams]:
 
         bound = self._signature.bind(*args, **kwargs)
         bound.apply_defaults()
-        params = {
-            name: to_hashable(value) if isinstance(value, _TO_HASHABLE) else value
-            for name, value in bound.arguments.items()
-        }
-        key = self._make_key(**params)
+        key = _variant_key(self._make_key, bound.arguments)
         with self._lock:
             ref = self._cache.get(key)
             if ref is not None:
@@ -258,15 +327,19 @@ class RemotePCell[**PCellParams]:
             ray.util.register_serializer(
                 kdb.LayerInfo, serializer=str, deserializer=kdb.LayerInfo.from_string
             )
-            ref = ray.remote(_run_remote_pcell).remote(
-                self.__wrapped__,
-                self._pdk_name,
-                self._database_url,
-                args,
-                kwargs,
-                self._drop_params,
-                self._type_serializers,
-                self._type_hints_serializer,
+            ref = (
+                ray.remote(_run_remote_pcell)
+                .options(name=f"{self._pdk_name}.{self.__name__}")
+                .remote(
+                    self.__wrapped__,
+                    self._pdk_name,
+                    self._database_url,
+                    args,
+                    kwargs,
+                    self._drop_params,
+                    self._type_serializers,
+                    self._type_hints_serializer,
+                )
             )
             self._cache[key] = ref
             return ref
@@ -302,7 +375,7 @@ class RemoteVirtualPCell[**VPCellParams]:
         database_url: str,
         signature: inspect.Signature,
         make_key: Callable[..., tuple[Hashable, ...]],
-        factory_id: int,
+        virtual_pcell_id: int,
         drop_params: tuple[str, ...],
         type_serializers: tuple[tuple[type | UnionType, _Serializer], ...],
         type_hints_serializer: _SerializerMap | None,
@@ -313,7 +386,7 @@ class RemoteVirtualPCell[**VPCellParams]:
         self._database_url = database_url
         self._signature = signature
         self._make_key = make_key
-        self._factory_id = factory_id
+        self._virtual_pcell_id = virtual_pcell_id
         self._drop_params = drop_params
         self._type_serializers = type_serializers
         self._type_hints_serializer = type_hints_serializer
@@ -343,11 +416,7 @@ class RemoteVirtualPCell[**VPCellParams]:
 
         bound = self._signature.bind(*args, **kwargs)
         bound.apply_defaults()
-        params = {
-            name: to_hashable(value) if isinstance(value, _TO_HASHABLE) else value
-            for name, value in bound.arguments.items()
-        }
-        key = self._make_key(**params)
+        key = _variant_key(self._make_key, bound.arguments)
         with self._lock:
             ref = self._cache.get(key)
             if ref is not None:
@@ -363,7 +432,7 @@ class RemoteVirtualPCell[**VPCellParams]:
                         cell = lookup.get(VirtualCell, cell_id)
                         if (
                             cell is not None
-                            and cell.pcell_id == self._factory_id
+                            and cell.pcell_id == self._virtual_pcell_id
                             and cell.hashkey == serialize_hashkey(key)
                         ):
                             return ref
@@ -372,15 +441,19 @@ class RemoteVirtualPCell[**VPCellParams]:
             ray.util.register_serializer(
                 kdb.LayerInfo, serializer=str, deserializer=kdb.LayerInfo.from_string
             )
-            ref = ray.remote(_run_remote_vpcell).remote(
-                self.__wrapped__,
-                self._pdk_name,
-                self._database_url,
-                args,
-                kwargs,
-                self._drop_params,
-                self._type_serializers,
-                self._type_hints_serializer,
+            ref = (
+                ray.remote(_run_remote_vpcell)
+                .options(name=f"{self._pdk_name}.{self.__name__}")
+                .remote(
+                    self.__wrapped__,
+                    self._pdk_name,
+                    self._database_url,
+                    args,
+                    kwargs,
+                    self._drop_params,
+                    self._type_serializers,
+                    self._type_hints_serializer,
+                )
             )
             self._cache[key] = ref
             return ref
@@ -535,7 +608,7 @@ class Pdk(SQLModel, table=True):
             session = get_session()
             name = get_function_name(pcell_function)
 
-            pcell_id, _ = _register_factory(session, self.name, file, name, PCell)
+            pcell_id, _ = _register_pcell(session, self.name, file, name, PCell)
 
             hints = _parameter_hints(pcell_function)
             serializers = (
@@ -561,6 +634,7 @@ class Pdk(SQLModel, table=True):
                     str(session.get_bind().engine.url),
                     sig,
                     make_key,
+                    pcell_id,
                     tuple(drop_params),
                     tuple(type_serializers),
                     serializers,
@@ -574,13 +648,7 @@ class Pdk(SQLModel, table=True):
                 bound = sig.bind(*args, **kwargs)
                 bound.apply_defaults()
                 params = dict(bound.arguments)
-                key_params = {
-                    key: (
-                        to_hashable(value) if isinstance(value, _TO_HASHABLE) else value
-                    )
-                    for key, value in params.items()
-                }
-                key = make_key(**key_params)
+                key = _variant_key(make_key, params)
                 key_bytes = serialize_hashkey(key)
                 session = get_session()
                 cache_key = (session.get_bind(), key)
@@ -599,7 +667,7 @@ class Pdk(SQLModel, table=True):
                         str(pcell_id),
                         key_bytes.hex(),
                     )
-                    with generation_lock(pcell_key):
+                    with generation_lock(pcell_key, session.get_bind().engine):
                         with Session(session.get_bind()) as lookup:
                             existing_id = lookup.exec(
                                 select(Cell.id).where(
@@ -745,7 +813,7 @@ class Pdk(SQLModel, table=True):
 
             if ray and use_writer:
                 raise ValueError("ray=True cannot be combined with use_writer=True")
-            pcell_id, registered_pdk_id = _register_factory(
+            pcell_id, registered_pdk_id = _register_pcell(
                 session, self.name, file, name, VirtualPCell
             )
 
@@ -785,13 +853,7 @@ class Pdk(SQLModel, table=True):
                 bound = sig.bind(*args, **kwargs)
                 bound.apply_defaults()
                 params = dict(bound.arguments)
-                key_params = {
-                    key: (
-                        to_hashable(value) if isinstance(value, _TO_HASHABLE) else value
-                    )
-                    for key, value in params.items()
-                }
-                key = make_key(**key_params)
+                key = _variant_key(make_key, params)
                 key_bytes = serialize_hashkey(key)
                 session = get_session()
                 cache_key = (session.get_bind(), key)
@@ -816,7 +878,7 @@ class Pdk(SQLModel, table=True):
                         str(pcell_id),
                         key_bytes.hex(),
                     )
-                    with generation_lock(pcell_key):
+                    with generation_lock(pcell_key, session.get_bind().engine):
                         with Session(session.get_bind()) as lookup:
                             existing_id = lookup.exec(
                                 select(VirtualCell.id).where(
@@ -919,27 +981,33 @@ class Pdk(SQLModel, table=True):
         return cell
 
 
-def _register_factory(
+def _register_pcell(
     session: Session,
     pdk_name: str | None,
     file: Path,
     name: str,
-    factory: type[PCell | VirtualPCell],
+    pcell_type: type[PCell | VirtualPCell],
 ) -> tuple[int, int]:
-    """Register a factory and refresh any stale outputs from its source file."""
+    """Register a PCell or VirtualPCell and refresh stale outputs."""
     if pdk_name is None:
         raise ValueError("PCells require a named PDK")
     dialect = session.get_bind().dialect.name
     if dialect == "sqlite":
-        insert_factory = sqlite_insert(factory)
+        insert_pcell = sqlite_insert(pcell_type)
     elif dialect == "postgresql":
-        insert_factory = postgresql_insert(factory)
+        insert_pcell = postgresql_insert(pcell_type)
     else:
         raise NotImplementedError(f"Unsupported database dialect: {dialect}")
 
+    from ..config import settings
+
+    if settings.pcell_source_root is not None:
+        root = settings.pcell_source_root.resolve()
+        if file.is_relative_to(root):
+            file = file.relative_to(root)
     lock_key = identity(str(session.get_bind().engine.url), str(file))
-    with generation_lock(lock_key):
-        file_hash = sha256(file.read_bytes()).hexdigest()
+    with generation_lock(lock_key, session.get_bind().engine):
+        file_hash = source_hash(file)
         pdk_id = get_or_create_pdk(pdk_name).id
         assert pdk_id is not None
         dependency = session.exec(
@@ -952,19 +1020,19 @@ def _register_factory(
         elif dependency.file_hash != file_hash:
             refresh_dependencies(session, [(dependency, file_hash)])
         session.exec(
-            insert_factory.values(
+            insert_pcell.values(
                 name=name, pdk_id=pdk_id, dependency_id=dependency.id
             ).on_conflict_do_nothing(index_elements=["pdk_id", "dependency_id", "name"])
         )
-        factory_id = session.exec(
-            select(factory.id).where(
-                factory.name == name,
-                factory.pdk_id == pdk_id,
-                factory.dependency_id == dependency.id,
+        pcell_id = session.exec(
+            select(pcell_type.id).where(
+                pcell_type.name == name,
+                pcell_type.pdk_id == pdk_id,
+                pcell_type.dependency_id == dependency.id,
             )
         ).one()
         session.commit()
-    return factory_id, pdk_id
+    return pcell_id, pdk_id
 
 
 def get_function_name(f: Callable[..., object]) -> str:
@@ -1020,6 +1088,15 @@ def get_keys_function(
                     if isinstance(value, type_):
                         updates[key] = serializer(value)
                         break
+            elif type(value) is int and hints.get(key) in (float, float | None):
+                # Keep persisted pickle keys consistent with numeric equality in memory.
+                updates[key] = float(value)
+            elif isinstance(value, tuple) and get_origin(hints.get(key)) is tuple:
+                args_ = get_args(hints[key])
+                if args_ == (float, ...) or (
+                    len(args_) == len(value) and all(t is float for t in args_)
+                ):
+                    updates[key] = tuple(map(float, value))
         kwargs.update(updates)
         return hashkey(*args, **kwargs)
 
@@ -1029,6 +1106,17 @@ def get_keys_function(
 def _get_path(f: Callable[..., object]) -> Path:
     """Resolve a callable's source path, unwrapping partials as needed."""
     if isinstance(f, FunctionType):
+        # A function shipped by value can retain the driver's absolute filename.
+        from ..config import settings
+
+        if settings.pcell_source_root is not None:
+            # Cloudpickle may deserialize the function before importing its module.
+            parts = (f.__module__ or "").split(".")
+            if all(part.isidentifier() for part in parts):
+                base = settings.pcell_source_root.joinpath(*parts)
+                for candidate in (base.with_suffix(".py"), base / "__init__.py"):
+                    if candidate.is_file():
+                        return candidate.resolve()
         return Path(f.__code__.co_filename).expanduser().resolve()
     if isinstance(f, functools.partial):
         return _get_path(f.func)
@@ -1058,7 +1146,10 @@ def get_or_create_pdk(name: str) -> Pdk:
         stmt = postgresql_insert(Pdk)
     else:
         raise NotImplementedError(f"Unsupported database dialect: {dialect}")
-    with generation_lock(identity(str(session.get_bind().engine.url), "pdk", name)):
+    with generation_lock(
+        identity(str(session.get_bind().engine.url), "pdk", name),
+        session.get_bind().engine,
+    ):
         with Session(session.get_bind()) as writer:
             writer.exec(
                 stmt.values(name=name).on_conflict_do_nothing(index_elements=["name"])

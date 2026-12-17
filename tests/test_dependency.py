@@ -87,9 +87,11 @@ def test_changed_dependency_evicts_generated_cells_and_ancestors(
             parent.add_instance(second)
             top.add_instance(parent)
             top.add_instance(unrelated)
-            factory = VirtualPCell(name="virtual", dependency=dependency, pdk=pcell.pdk)
+            virtual_pcell = VirtualPCell(
+                name="virtual", dependency=dependency, pdk=pcell.pdk
+            )
             virtual = create_virtual_cell("virtual", persist=False)
-            virtual.pcell = factory
+            virtual.pcell = virtual_pcell
             virtual_parent = create_cell("virtual_parent", persist=False)
             virtual_parent.add_virtual_instance(virtual)
             session.add(virtual_parent)
@@ -97,7 +99,7 @@ def test_changed_dependency_evicts_generated_cells_and_ancestors(
             session.commit()
             unrelated_id = unrelated.id
             pcell_id = pcell.id
-            virtual_pcell_id = factory.id
+            virtual_pcell_id = virtual_pcell.id
 
         with Session(connection) as cleanup_session:
             find_and_clean_changed_dependencies(cleanup_session)
@@ -239,3 +241,61 @@ def test_shared_sqlite_connection_ignores_uncommitted_placements(
             assert parent.instances == []
     finally:
         memory_engine.dispose()
+
+
+def test_shared_source_invalidates_pcell(
+    test_engine: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from maskyard import settings
+
+    helper = tmp_path / "helper.py"
+    helper.write_text("width = 1")
+    monkeypatch.setitem(settings.__dict__, "pcell_dependencies", (helper,))
+    pdk = Pdk(name="shared_helper")
+
+    @pdk.pcell
+    def shape() -> Cell:
+        return pdk.create_cell()
+
+    shape()
+    helper.write_text("width = 2")
+    with Session(test_engine) as session:
+        find_and_clean_changed_dependencies(session)
+        assert not session.exec(select(Cell)).all()
+
+
+def test_ray_workspace_fingerprint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+
+    from maskyard import settings
+    from maskyard.models.dependency import source_hash
+    from maskyard.models.pdk import _get_path
+
+    driver = tmp_path / "driver"
+    worker = tmp_path / "worker"
+    for root in (driver, worker):
+        root.mkdir()
+        (root / "helper.py").write_text("width = 1")
+        (root / "pcell.py").write_text("def shape(): pass")
+    shape = run_path(str(driver / "pcell.py"), run_name="pcell")["shape"]
+    monkeypatch.setitem(settings.__dict__, "ray_working_dir", driver)
+    monkeypatch.setitem(settings.__dict__, "pcell_source_root", driver)
+    monkeypatch.setitem(
+        settings.__dict__, "pcell_dependencies", (driver / "helper.py",)
+    )
+    digest = source_hash(Path("pcell.py"))
+    runtime = settings.ray_runtime_env()
+    env = runtime["env_vars"]
+    assert runtime["working_dir"] == str(driver)
+    monkeypatch.chdir(worker)
+    monkeypatch.setitem(
+        settings.__dict__, "pcell_source_root", Path(env["MASKYARD_PCELL_SOURCE_ROOT"])
+    )
+    paths = json.loads(env["MASKYARD_PCELL_DEPENDENCIES"])
+    monkeypatch.setitem(
+        settings.__dict__, "pcell_dependencies", tuple(map(Path, paths))
+    )
+    assert _get_path(shape) == worker / "pcell.py"
+    assert source_hash(Path("pcell.py")) == digest

@@ -42,6 +42,7 @@ class PCellParameter:
     description: str | None
     required: bool
     default: object
+    choices: tuple[str, ...] = ()
 
 
 class PCellForm:
@@ -71,16 +72,34 @@ class PCellForm:
                 if get_origin(annotation) is Annotated
                 else annotation
             )
-            if (
-                parameter.kind
-                not in (Parameter.POSITIONAL_OR_KEYWORD, Parameter.KEYWORD_ONLY)
-                or not isinstance(scalar, type)
-                or scalar not in (int, float, str, bool)
+            metadata = ()
+            nullable = type(None) in get_args(scalar) and len(get_args(scalar)) == 2
+            if nullable:
+                scalar = next(t for t in get_args(scalar) if t is not type(None))
+                if get_origin(scalar) is Annotated:
+                    scalar, *metadata = get_args(scalar)
+            choices = ()
+            if get_origin(scalar) is Literal and all(
+                isinstance(v, str) for v in get_args(scalar)
+            ):
+                choices = get_args(scalar)
+                scalar = str
+            structured = get_origin(scalar) is dict
+            sequence = get_origin(scalar) is tuple and all(
+                t in (int, float, str, bool, ...) for t in get_args(scalar)
+            )
+            if parameter.kind not in (
+                Parameter.POSITIONAL_OR_KEYWORD,
+                Parameter.KEYWORD_ONLY,
+            ) or (
+                not structured
+                and not sequence
+                and scalar not in (int, float, str, bool)
             ):
                 raise TypeError(
                     f"Viewer PCell {name!r} parameter {parameter.name!r} "
                     "must accept a keyword argument annotated with int, float, "
-                    "str, or bool"
+                    "str, bool, a tuple of scalars, or a structured dictionary"
                 )
             annotation = cast("type", annotation)
             field = (
@@ -95,18 +114,22 @@ class PCellForm:
             field.serialization_alias = parameter.name
             field.alias_priority = 2
             field_name = f"arg_{index}"
-            fields[field_name] = (scalar, field)
+            fields[field_name] = (field.annotation, field)
             self.arguments[parameter.name] = field_name
             has_default = not field.is_required() and field.default_factory is None
             self.parameters.append(
                 PCellParameter(
                     name=parameter.name,
-                    kind=scalar.__name__,
-                    label=field.title or parameter.name.replace("_", " ").title(),
+                    choices=choices,
+                    kind="json" if structured or sequence else scalar.__name__,
+                    label=field.title
+                    or parameter.name.replace("_", " ")
+                    .title()
+                    .replace("Pcell", "PCell"),
                     unit=next(
                         (
                             item.unit if isinstance(item, Unit) else item
-                            for item in field.metadata
+                            for item in (*field.metadata, *metadata)
                             if isinstance(item, (str, Unit))
                         ),
                         None,
@@ -126,6 +149,11 @@ class PCellForm:
         )
 
     def validate(self, parameters: dict[str, object]) -> dict[str, object]:
+        parameters = dict(parameters)
+        for param in self.parameters:
+            value = parameters.get(param.name)
+            if param.kind == "json" and isinstance(value, list):
+                parameters[param.name] = tuple(value)
         validated = self.model.model_validate(parameters)
         return {
             name: getattr(validated, field) for name, field in self.arguments.items()
@@ -133,6 +161,12 @@ class PCellForm:
 
 
 class BuildStatus(BaseModel, frozen=True):
+    phase: str | None = None
+    cached: bool | None = None
+    shared_with: str | None = None
+    submission_id: str | None = None
+    ray_job_id: str | None = None
+    cancel_requested: bool | None = None
     id: str
     status: Literal["queued", "running", "succeeded", "failed"]
     cell_id: int | None = None

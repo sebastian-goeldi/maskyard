@@ -6,7 +6,7 @@ Build detached cells with `persist=False` and submit them to the dedicated write
 --8<-- "batched_writes.py"
 ```
 
-Use `add_instance(child)` and `attach_port(name, cross_section)` to assemble the graph before submission. New children save in the parent's transaction. You can also load an existing child by ID and attach it. Ports require a saved cross-section.
+Use `add_instance(child)` and `attach_port(name, cross_section, port_type="optical")` to assemble the graph before submission. New children save in the parent's transaction. You can also load an existing child by ID and attach it. Ports require a saved cross-section.
 
 The writer commits up to 64 requests per transaction or collects requests for up to 5 ms after the first. If one request fails, the batch rolls back and its futures raise. Set `flush=True` to skip the batching delay when the next cell depends on this write. Call `shutdown_writer()` to drain the queue.
 

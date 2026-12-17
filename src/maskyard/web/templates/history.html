@@ -1,0 +1,27 @@
+{% extends 'base.html' %}
+{% set active_page = 'history' %}
+{% block title %}Build history · Maskyard{% endblock %}
+{% block content %}
+  <div class="d-flex align-items-center gap-3 mb-3">
+    <h1 class="h3 mb-0 me-auto">Build history</h1>
+    <button class="btn btn-outline-secondary btn-sm" id="refresh">Refresh</button>
+    <a class="btn btn-primary btn-sm" href="{{ url_for('build_page') }}">Build PCell</a>
+  </div>
+  <div role="status" id="notice" class="text-body-secondary small mb-3"></div>
+  <div class="table-responsive" id="builds"
+       data-api="{{ url_for('list_builds') }}"
+       data-cell="{{ url_for('cell_page', cell_id='__cell__') }}"
+       data-dashboard="{{ request.app.state.dashboard_url or '' }}">
+    <table class="table align-middle">
+      <thead><tr><th>PCell and parameters</th><th>Submitted</th><th>Status</th><th>Elapsed</th><th>Actions</th></tr></thead>
+      <tbody></tbody>
+    </table>
+  </div>
+  <div class="d-flex gap-2 justify-content-end">
+    <button class="btn btn-sm btn-outline-secondary" id="newer" disabled>Newer</button>
+    <button class="btn btn-sm btn-outline-secondary" id="older" disabled>Older</button>
+  </div>
+{% endblock %}
+{% block scripts %}
+  <script defer src="{{ url_for('static', path='build_history.js') }}"></script>
+{% endblock %}

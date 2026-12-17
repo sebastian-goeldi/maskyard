@@ -110,7 +110,12 @@ def _flat_cell(source: Cell | VirtualCell, delta: kdb.DCplxTrans) -> Cell:
         for label in labels:
             shapes.insert(label)
     for port in source.ports:
-        child.attach_port(port.name, port.cross_section, trans=delta * port.dcplx_trans)
+        child.attach_port(
+            port.name,
+            port.cross_section,
+            port_type=port.port_type,
+            trans=delta * port.dcplx_trans,
+        )
     if isinstance(source, Cell):
         for attribute in ("info", "parameters", "parameter_units"):
             data = getattr(source, attribute)

@@ -36,6 +36,9 @@
     {% endmacro %}
 
 {% block content %}
+  {% if request.app.state.layout_downloads %}
+  {% for fmt in ("gds", "oas") %}<a class="btn btn-outline-secondary" href="{{ url_for('download_layout', cell_id=cell.id, fmt=fmt) }}">{{ "GDS" if fmt == "gds" else "OASIS" }}</a>{% endfor %}
+  {% endif %}
       <h1 class="h3">{{ cell.name }} <small class="text-body-secondary">#{{ cell.id }}</small></h1>
       <p class="text-body-secondary">Instance dependencies: parent cells point to the cells they contain. Select a cell to view its graph.{% if graph_limited %} This large graph shows direct connections only.{% endif %}</p>
 

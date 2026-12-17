@@ -314,3 +314,15 @@ def test_nested_pcell_restores_outer_automatic_name(test_engine: Engine) -> None
 
     with database.session_context():
         assert parent().name == "parent"
+
+
+def test_float_keys_agree_across_pcell_registrations(test_engine: Engine) -> None:
+    from maskyard import Cell, Pdk
+
+    pdk = Pdk(name="numeric_keys")
+
+    def sample(length: float = 24, size: tuple[float, float] = (3, 4)) -> Cell:
+        return pdk.create_cell()
+
+    first = pdk.pcell()(sample)()
+    assert pdk.pcell()(sample)(24.0, (3.0, 4.0)).id == first.id

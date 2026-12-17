@@ -366,10 +366,12 @@ def create_app(pcells: Mapping[str, PCellBuilder] | None = None) -> FastAPI:
     forms = {name: PCellForm(name, builder) for name, builder in (pcells or {}).items()}
     uses_ray = any(isinstance(form.builder, RemotePCell) for form in forms.values())
 
+    jobs_mode = uses_ray and settings.build_backend == "ray_jobs"
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncGenerator[dict[str, BuildQueue | None]]:
         async with AsyncExitStack() as cleanup:
-            if uses_ray:
+            if uses_ray and not jobs_mode:
                 try:
                     import ray
                 except ModuleNotFoundError as exc:
@@ -380,9 +382,27 @@ def create_app(pcells: Mapping[str, PCellBuilder] | None = None) -> FastAPI:
                     ) from exc
                 if not ray.is_initialized():
                     # Keep Ray from replacing Uvicorn's SIGTERM handler.
-                    await run_in_threadpool(ray.init)
+                    import os
+
+                    kwargs = {}
+                    if settings.ray_working_dir:
+                        kwargs["runtime_env"] = settings.ray_runtime_env()
+                    token = os.getenv("RAY_AUTH_TOKEN")
+                    token_path = os.getenv("RAY_AUTH_TOKEN_PATH")
+                    if not token and token_path:
+                        token = (
+                            await run_in_threadpool(Path(token_path).read_text)
+                        ).strip()
+                    if token and os.getenv("RAY_ADDRESS", "").startswith("ray://"):
+                        kwargs["_metadata"] = [("authorization", f"Bearer {token}")]
+                    await run_in_threadpool(ray.init, **kwargs)
                     cleanup.push_async_callback(run_in_threadpool, ray.shutdown)
-            builds = BuildQueue() if forms else None
+            if jobs_mode:
+                from .jobs import JobsQueue
+
+                builds = await run_in_threadpool(JobsQueue, forms)
+            else:
+                builds = BuildQueue() if forms else None
             if builds is not None:
                 cleanup.push_async_callback(run_in_threadpool, builds.close)
             yield {"pcell_builds": builds}
@@ -392,6 +412,34 @@ def create_app(pcells: Mapping[str, PCellBuilder] | None = None) -> FastAPI:
     viewer.add_middleware(GZipMiddleware, minimum_size=1024)
     viewer.mount("/static", StaticFiles(directory=_WEB_DIR / "static"), name="static")
     viewer.include_router(_viewer)
+    viewer.state.jobs_mode = jobs_mode
+
+    if jobs_mode:
+
+        @viewer.get("/builds", response_class=HTMLResponse)
+        def build_history(request: Request) -> HTMLResponse:
+            return _templates.TemplateResponse(
+                request=request, name="history.html", context={}
+            )
+
+        @viewer.get("/api/builds")
+        def list_builds(request: Request, offset: int = 0) -> list[dict[str, object]]:
+            return request.state.pcell_builds.history(max(0, offset))
+
+        @viewer.post("/api/builds/{job_id}/cancel", response_model_exclude_none=True)
+        def cancel_build(request: Request, job_id: str) -> BuildStatus:
+            return request.state.pcell_builds.cancel(job_id)
+
+        @viewer.post(
+            "/api/builds/{job_id}/retry",
+            status_code=202,
+            response_model_exclude_none=True,
+        )
+        def retry_build(request: Request, job_id: str) -> BuildStatus:
+            try:
+                return request.state.pcell_builds.retry(job_id)
+            except Full as exc:
+                raise HTTPException(503, "PCell build queue is full") from exc
 
     @viewer.post(
         "/api/pcells/{name}/builds", status_code=202, response_model_exclude_none=True
@@ -417,6 +465,8 @@ def create_app(pcells: Mapping[str, PCellBuilder] | None = None) -> FastAPI:
                 status_code=503, detail="PCell build worker is unavailable"
             )
         try:
+            if jobs_mode:
+                return builds.submit_request(name, validated)
             return builds.submit(form.builder, validated)
         except Full as exc:
             raise HTTPException(

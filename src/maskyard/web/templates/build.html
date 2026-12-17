@@ -12,9 +12,18 @@
     <fieldset id="pcell-build-inputs">
       <div class="mb-3">
         <label for="pcell-build-select" class="form-label">PCell</label>
+        <input type="search" class="form-control mb-2" id="pcell-search" aria-label="Search PCells" placeholder="Search PCells">
         <select id="pcell-build-select" class="form-select">
           {% for name in pcell_forms %}
+          {% if request.app.state.pcell_groups %}
+          {% set family = request.app.state.pcell_groups[name] %}
+          {% if loop.changed(family) %}
+          {% if not loop.first %}</optgroup>{% endif %}
+          <optgroup label="{{ family }}">
+          {% endif %}
+          {% endif %}
           <option value="{{ name }}">{{ name }}</option>
+          {% if request.app.state.pcell_groups and loop.last %}</optgroup>{% endif %}
           {% endfor %}
         </select>
       </div>
@@ -26,7 +35,15 @@
           {% set id = 'pcell-parameter-' ~ pcell_index ~ '-' ~ loop.index %}
           <div class="mb-3">
             <label class="form-label" for="{{ id }}">{{ param.label }}{% if param.unit %} ({{ param.unit }}){% endif %}</label>
-            {% if param.kind == 'bool' %}
+            {% if param.choices %}
+            <select class="form-select" id="{{ id }}" name="{{ param.name }}" data-parameter-type="str"
+                    {% if param.required %}data-required required{% endif %}>
+              {% if param.default is none %}<option value="">Use default</option>{% endif %}
+              {% for choice in param.choices %}
+              <option value="{{ choice }}"{% if param.default == choice %} selected{% endif %}>{{ choice }}</option>
+              {% endfor %}
+            </select>
+            {% elif param.kind == 'bool' %}
             <select class="form-select" id="{{ id }}" name="{{ param.name }}"
                     data-parameter-type="{{ param.kind }}"
                     {% if param.required %}data-required required{% endif %}
@@ -40,12 +57,12 @@
             {% else %}
             <input class="form-control" id="{{ id }}" name="{{ param.name }}"
                    data-parameter-type="{{ param.kind }}"
-                   {% if param.kind == 'str' %}type="text"{% else %}
+                   {% if param.kind in ('str','json') %}type="text"{% else %}
                    type="number" step="{{ '1' if param.kind == 'int' else 'any' }}"
                    {% if param.required %}required{% endif %}
                    {% endif %}
                    {% if param.required %}data-required{% endif %}
-                   {% if param.default is not none %}value="{{ param.default }}"{% endif %}
+                   {% if param.default is not none %}value="{{ param.default|tojson|forceescape if param.kind == 'json' else param.default }}"{% endif %}
                    {% if param.description %}aria-describedby="{{ id }}-help"{% endif %}>
             {% endif %}
             {% if param.description %}

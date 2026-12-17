@@ -67,6 +67,7 @@ class PortWrite:
     name: str
     cross_section_id: int
     transformation: bytes
+    port_type: str
 
 
 @dataclass(frozen=True)
@@ -223,7 +224,9 @@ def _snapshot_ports(cell: Cell | VirtualCell) -> tuple[PortWrite, ...]:
         )
         if transformation is None:
             raise ValueError("Port transformation cannot be empty")
-        ports.append(PortWrite(port.name, cross_section_id, transformation))
+        ports.append(
+            PortWrite(port.name, cross_section_id, transformation, port.port_type)
+        )
     return tuple(ports)
 
 
@@ -533,6 +536,7 @@ class CellWriter:
                     VirtualCellPort(
                         name=spec.name,
                         cross_section_id=spec.cross_section_id,
+                        port_type=spec.port_type,
                         transformation=transformation,
                     )
                 )
@@ -541,6 +545,7 @@ class CellWriter:
                     CellPort(
                         name=spec.name,
                         cross_section_id=spec.cross_section_id,
+                        port_type=spec.port_type,
                         transformation=transformation,
                     )
                 )

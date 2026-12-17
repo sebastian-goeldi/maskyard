@@ -1,7 +1,8 @@
 from functools import cached_property
 from pathlib import Path
-from typing import overload
+from typing import Literal, overload
 
+from pydantic import PositiveInt
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy import select
 
@@ -21,6 +22,15 @@ class Settings(BaseSettings):
     database_url: str = "sqlite:///maskyard.db"
     layout_cache_dir: Path | None = None
     layout_layer_properties: Path | None = None
+    pcell_source_root: Path | None = None
+    build_backend: Literal["auto", "ray_client", "ray_jobs"] = "auto"
+    ray_jobs_address: str = "http://127.0.0.1:8265"
+    ray_registry: str | None = None
+    max_concurrent_builds: PositiveInt = 1
+    ray_working_dir: Path | None = None
+    pcell_dependencies: tuple[Path, ...] = ()
+    sqlite_wal: bool = True
+    sqlite_busy_timeout_ms: int = 5000
     log_level: str = "INFO"
 
     allow_width_mismatch: bool = False
@@ -30,6 +40,26 @@ class Settings(BaseSettings):
     connect_use_mirror: bool = False
     connect_use_angle: bool = True
     max_cellname_length: int = 99
+
+    def ray_runtime_env(self) -> dict[str, object]:
+        """Upload the source tree and resolve dependencies in each worker's copy."""
+        import json
+
+        if self.ray_working_dir is None:
+            return {}
+        root = self.ray_working_dir.resolve()
+        paths = [
+            path.resolve().relative_to(root).as_posix()
+            for path in self.pcell_dependencies
+        ]
+        return {
+            "working_dir": str(root),
+            "excludes": ["**/__pycache__/**", "*.pyc", ".env"],
+            "env_vars": {
+                "MASKYARD_PCELL_SOURCE_ROOT": ".",
+                "MASKYARD_PCELL_DEPENDENCIES": json.dumps(paths),
+            },
+        }
 
     @cached_property
     def dbu(self) -> float:

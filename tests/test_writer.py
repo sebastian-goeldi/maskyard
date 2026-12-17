@@ -20,12 +20,14 @@ from maskyard import (
     Layer,
     Pdk,
     SymmetricCrossSection,
+    VirtualCell,
+    create_virtual_cell,
     kdb,
     submit_cell,
 )
 from maskyard.models.cell import create_cell
 from maskyard.models.config import DatabaseConfig
-from maskyard.writer import shutdown_writer
+from maskyard.writer import shutdown_writer, submit_virtual_cell
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -198,7 +200,7 @@ def test_writer_saves_ports_and_info(writer_engine: Engine) -> None:
 
     cell = create_cell("with_port", persist=False)
     cell.info.data = {"purpose": "test"}
-    cell.attach_port("o1", cross_section, trans=kdb.Trans(100, 0))
+    cell.attach_port("o1", cross_section, port_type="optical", trans=kdb.Trans(100, 0))
     cell_id = submit_cell(cell).result(timeout=3)
 
     with Session(writer_engine) as session:
@@ -208,6 +210,15 @@ def test_writer_saves_ports_and_info(writer_engine: Engine) -> None:
         assert len(saved.ports) == 1
         assert saved.ports[0].cross_section_id == cross_section_id
         assert saved.ports[0].trans.disp.x == 100
+        assert saved.ports[0].port_type == "optical"
+
+    virtual = create_virtual_cell("virtual", persist=False)
+    virtual.attach_port("probe", cross_section, port_type="custom_probe")
+    virtual_id = submit_virtual_cell(virtual).result(timeout=3)
+    with Session(writer_engine) as session:
+        restored = session.get(VirtualCell, virtual_id)
+        assert restored is not None
+        assert restored.get_port("probe").port_type == "custom_probe"
 
 
 def test_existing_insert_still_commits_one_instance(writer_engine: Engine) -> None:

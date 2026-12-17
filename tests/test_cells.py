@@ -8,6 +8,13 @@ import maskyard.engine as database
 from maskyard import Cell, CellPort, Layer, SymmetricCrossSection, kdb
 from maskyard.engine import create_db_and_tables
 from maskyard.models.enclosure import get_or_create_enclosure
+from maskyard.models.port import VirtualCellPort
+
+
+@pytest.mark.parametrize("model", [CellPort, VirtualCellPort])
+def test_port_type_required(model: type[CellPort | VirtualCellPort]) -> None:
+    with pytest.raises(TypeError, match="port_type"):
+        model(name="untyped")  # ty: ignore[missing-argument]
 
 
 def test_cell_can_be_saved_and_loaded(test_engine: Engine) -> None:
@@ -71,6 +78,7 @@ def test_port_conversion_uses_database_dbu(
         )
         session.add(cross_section)
         port = CellPort(
+            port_type="electrical",
             name="p",
             transformation=kdb.DCplxTrans(1, 0, False, 0.004, 0.006),
             cell=cell,
@@ -82,6 +90,17 @@ def test_port_conversion_uses_database_dbu(
     with Session(test_engine) as session:
         loaded = session.exec(select(CellPort)).one()
         assert loaded.trans.disp == kdb.Vector(2, 3)
+        assert loaded.port_type == "electrical"
+        assert loaded.transformed(kdb.Trans.R90).port_type == "electrical"
+        parent = Cell(name="parent")
+        session.add(parent)
+        parent.create_port("fiber", loaded.cross_section, port_type="vertical_te")
+        parent.add_port(loaded, name="copy")
+
+    with Session(test_engine) as session:
+        parent = session.exec(select(Cell).where(Cell.name == "parent")).one()
+        assert parent.get_port("copy").port_type == "electrical"
+        assert parent.get_port("fiber").port_type == "vertical_te"
 
 
 def test_cell_finds_layer_by_number_or_name(test_engine: Engine) -> None:
@@ -118,3 +137,15 @@ def test_cell_layer_rejects_incomplete_or_missing_lookup(test_engine: Engine) ->
             cell.layer(layer=1)  # ty: ignore[no-matching-overload]
         with pytest.raises(LookupError, match="not found"):
             cell.layer(name="missing")
+
+
+def test_shape_insert_after_flush(test_engine):
+    import maskyard as m
+    from maskyard.engine import get_session
+    session = get_session()
+    cell = m.Pdk(name="late").create_cell("late")
+    session.flush()
+    cell.shapes(m.kdb.LayerInfo(3, 0)).insert(m.kdb.Box(0, 0, 20, 20))
+    session.commit()
+    session.expire_all()
+    assert cell.bbox().width() == 20

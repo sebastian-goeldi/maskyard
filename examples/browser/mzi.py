@@ -91,6 +91,9 @@ def _(build_mzi, delta_um, kit_context, lay, mo):
     mzi = kit_context.run(build_mzi, delta_um)
     kit_context.run(mzi.write, "mzi.gds")
 
+
+@app.cell
+def _():
     view = lay.LayoutView()
     view.set_config("drawing-workers", "0")
     view.load_layout("mzi.gds")

@@ -180,7 +180,7 @@
           
             <li class="md-select__item">
               
-                <a href="..&#x2f;..&#x2f;..&#x2f;..&#x2f;zh&#x2f;0.0.2&#x2f;how-to&#x2f;database&#x2f;" class="md-select__link" lang="zh-Hans" hreflang="zh-Hans" data-locale-link>简体中文</a>
+                <a href="..&#x2f;..&#x2f;..&#x2f;..&#x2f;zh&#x2f;0.0.3&#x2f;how-to&#x2f;database&#x2f;" class="md-select__link" lang="zh-Hans" hreflang="zh-Hans" data-locale-link>简体中文</a>
               
             </li>
           
@@ -841,6 +841,7 @@
 <p>Maskyard defaults to <code>sqlite:///maskyard.db</code> in the current directory. Set <code>MASKYARD_DATABASE_URL</code> before importing Maskyard or starting the viewer. Use an absolute SQLite URL to share the same file across processes started from different directories.</p>
 <div class="highlight"><pre><span></span><code><span class="nb">export</span><span class="w"> </span><span class="nv">MASKYARD_DATABASE_URL</span><span class="o">=</span><span class="s2">"sqlite:////absolute/path/to/layout.db"</span>
 </code></pre></div>
+<p>Maskyard enables write-ahead logging (WAL) by default for SQLite files. Set <code>MASKYARD_SQLITE_WAL=false</code> before importing Maskyard to leave the journal mode unchanged. SQLite remembers WAL across restarts, so this setting leaves existing WAL databases in WAL mode.</p>
 <p>Use <code>maskyard.engine.session_context()</code> to open a session and call <code>session.commit()</code> after changes you want to persist. A new database defaults to 0.001 µm per DBU. To initialize a fresh database with a different unit, call <code>create_db_and_tables(dbu=...)</code> before any other database access.</p>
 <p><strong>When an existing database's schema or DBU is incompatible, initialization can drop and recreate its tables.</strong> Export layouts you want to preserve and use a new database file when changing DBU.</p>
 

@@ -178,7 +178,7 @@
           
             <li class="md-select__item">
               
-                <a href="..&#x2f;..&#x2f;..&#x2f;zh&#x2f;0.0.2&#x2f;reference&#x2f;" class="md-select__link" lang="zh-Hans" hreflang="zh-Hans" data-locale-link>简体中文</a>
+                <a href="..&#x2f;..&#x2f;..&#x2f;zh&#x2f;0.0.3&#x2f;reference&#x2f;" class="md-select__link" lang="zh-Hans" hreflang="zh-Hans" data-locale-link>简体中文</a>
               
             </li>
           
@@ -1528,7 +1528,7 @@
 
     <div class="doc doc-contents first">
 
-        <p>Create an empty cell with geometry, metadata, and settings.</p>
+        <p>Create an empty cell with geometry, instances, and metadata.</p>
 
 
 <p><span class="doc-section-title">Parameters:</span></p>
@@ -2039,7 +2039,7 @@ identity.</p>
 
 
 <h3 id="maskyard.Cell.create_port" class="doc doc-heading">
-            <code class="highlight language-python"><span class="n">create_port</span><span class="p">(</span><span class="n">name</span><span class="p">,</span> <span class="n">cross_section</span><span class="p">,</span> <span class="n">info</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">trans</span><span class="o">=</span><span class="n">kdb</span><span class="o">.</span><span class="n">Trans</span><span class="o">.</span><span class="n">R0</span><span class="p">)</span></code>
+            <code class="highlight language-python"><span class="n">create_port</span><span class="p">(</span><span class="n">name</span><span class="p">,</span> <span class="n">cross_section</span><span class="p">,</span> <span class="n">info</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">trans</span><span class="o">=</span><span class="n">kdb</span><span class="o">.</span><span class="n">Trans</span><span class="o">.</span><span class="n">R0</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">port_type</span><span class="p">)</span></code>
 
 </h3>
 
@@ -2087,6 +2087,22 @@ cross_section is a string.</p>
             <td>
               <div class="doc-md-description">
                 <p>Cross-section object, or a string to request a name lookup.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>port_type</code>
+            </td>
+            <td>
+                  <code><span title="str">str</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>Explicit PDK port type, such as "electrical".</p>
               </div>
             </td>
             <td>
@@ -2163,7 +2179,7 @@ cross_section is a string.</p>
       <tbody>
           <tr class="doc-section-item">
             <td>
-                  <code>NoResultFound</code>
+                  <code><span title="sqlalchemy.exc.NoResultFound">NoResultFound</span></code>
             </td>
             <td>
               <div class="doc-md-description">
@@ -2173,7 +2189,7 @@ cross_section is a string.</p>
           </tr>
           <tr class="doc-section-item">
             <td>
-                  <code>MultipleResultsFound</code>
+                  <code><span title="sqlalchemy.exc.MultipleResultsFound">MultipleResultsFound</span></code>
             </td>
             <td>
               <div class="doc-md-description">
@@ -2193,7 +2209,7 @@ cross_section is a string.</p>
 
 
 <h3 id="maskyard.Cell.attach_port" class="doc doc-heading">
-            <code class="highlight language-python"><span class="n">attach_port</span><span class="p">(</span><span class="n">name</span><span class="p">,</span> <span class="n">cross_section</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">trans</span><span class="o">=</span><span class="n">kdb</span><span class="o">.</span><span class="n">Trans</span><span class="o">.</span><span class="n">R0</span><span class="p">)</span></code>
+            <code class="highlight language-python"><span class="n">attach_port</span><span class="p">(</span><span class="n">name</span><span class="p">,</span> <span class="n">cross_section</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">port_type</span><span class="p">,</span> <span class="n">trans</span><span class="o">=</span><span class="n">kdb</span><span class="o">.</span><span class="n">Trans</span><span class="o">.</span><span class="n">R0</span><span class="p">)</span></code>
 
 </h3>
 
@@ -2240,6 +2256,22 @@ cross_section is a string.</p>
             <td>
               <div class="doc-md-description">
                 <p>Cross section that defines the port.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>port_type</code>
+            </td>
+            <td>
+                  <code><span title="str">str</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>Explicit PDK port type, such as "optical".</p>
               </div>
             </td>
             <td>
@@ -2372,7 +2404,7 @@ cross_section is a string.</p>
       <tbody>
           <tr class="doc-section-item">
             <td>
-                  <code>NoResultFound</code>
+                  <code><span title="sqlalchemy.exc.NoResultFound">NoResultFound</span></code>
             </td>
             <td>
               <div class="doc-md-description">
@@ -2382,7 +2414,7 @@ cross_section is a string.</p>
           </tr>
           <tr class="doc-section-item">
             <td>
-                  <code>MultipleResultsFound</code>
+                  <code><span title="sqlalchemy.exc.MultipleResultsFound">MultipleResultsFound</span></code>
             </td>
             <td>
               <div class="doc-md-description">
@@ -2409,7 +2441,7 @@ cross_section is a string.</p>
 
     <div class="doc doc-contents ">
 
-        <p>Query the current cell's saved ports by name.</p>
+        <p>Look up a port by name.</p>
 
 
 <p><span class="doc-section-title">Parameters:</span></p>
@@ -2477,7 +2509,7 @@ cross_section is a string.</p>
       <tbody>
           <tr class="doc-section-item">
             <td>
-                  <code>NoResultFound</code>
+                  <code><span title="sqlalchemy.exc.NoResultFound">NoResultFound</span></code>
             </td>
             <td>
               <div class="doc-md-description">
@@ -2487,7 +2519,7 @@ cross_section is a string.</p>
           </tr>
           <tr class="doc-section-item">
             <td>
-                  <code>MultipleResultsFound</code>
+                  <code><span title="sqlalchemy.exc.MultipleResultsFound">MultipleResultsFound</span></code>
             </td>
             <td>
               <div class="doc-md-description">
@@ -2763,7 +2795,8 @@ defaults.</p>
     <div class="doc doc-contents ">
 
         <p>Register a PCell function and reuse cells for matching inputs.</p>
-<p>PCell source changes invalidate the corresponding dependency registration.</p>
+<p>PCell source changes invalidate the corresponding dependency registration.
+Parameters annotated with <code>LayerSpec</code> are keyed by their resolved layer pair.</p>
 
 
 <p><span class="doc-section-title">Parameters:</span></p>
@@ -3159,7 +3192,7 @@ requested.</p>
 
     <div class="doc doc-contents first">
             <p class="doc doc-class-bases">
-              Bases: <code><span title="sqlmodel.SQLModel">SQLModel</span></code>, <code><span title="maskyard.models.port.Port">Port</span></code>, <code><span title="maskyard.models.transformable.Transformable">Transformable</span></code></p>
+              Bases: <code><span title="maskyard.models.port._PortFields">_PortFields</span></code>, <code><span title="maskyard.models.port._StoredPort">_StoredPort</span></code></p>
 
 
 
@@ -3503,8 +3536,7 @@ requested.</p>
     <div class="doc doc-contents first">
 
         <p>Initialize the layout cache for the requested database unit.</p>
-<p>Migrate a compatible older schema and rebuild the cache if its schema or DBU is
-incompatible.</p>
+<p>Rebuild the cache if its schema or DBU is incompatible.</p>
 
 
 <p><span class="doc-section-title">Parameters:</span></p>

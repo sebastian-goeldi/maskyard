@@ -180,7 +180,7 @@
           
             <li class="md-select__item">
               
-                <a href="..&#x2f;..&#x2f;..&#x2f;..&#x2f;zh&#x2f;0.0.2&#x2f;how-to&#x2f;ray&#x2f;" class="md-select__link" lang="zh-Hans" hreflang="zh-Hans" data-locale-link>简体中文</a>
+                <a href="..&#x2f;..&#x2f;..&#x2f;..&#x2f;zh&#x2f;0.0.3&#x2f;how-to&#x2f;ray&#x2f;" class="md-select__link" lang="zh-Hans" hreflang="zh-Hans" data-locale-link>简体中文</a>
               
             </li>
           
@@ -657,6 +657,23 @@
         
       
       
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Run PCells with Ray
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
       <a href="././" class="md-nav__link md-nav__link--active">
         
   
@@ -672,6 +689,48 @@
   
 
       </a>
+      
+        
+
+
+<nav class="md-nav md-nav--secondary" aria-label="On this page">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      On this page
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#look-up-a-saved-variant" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Look up a saved variant
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#submit-viewer-builds-as-ray-jobs" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Submit viewer builds as Ray jobs
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
       
     </li>
   
@@ -810,6 +869,11 @@
                       
                     
                     
+                      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+                      <div class="md-sidebar-button__wrapper">
+                        <label class="md-sidebar-button" for="__toc"></label>
+                      </div>
+                    
                   
                   <div class="md-sidebar__inner">
                     
@@ -821,6 +885,36 @@
   
     
   
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      On this page
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#look-up-a-saved-variant" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Look up a saved variant
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#submit-viewer-builds-as-ray-jobs" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Submit viewer builds as Ray jobs
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
   
 </nav>
                   </div>
@@ -867,6 +961,20 @@
         <span class="n">ray</span><span class="o">.</span><span class="n">shutdown</span><span class="p">()</span>
 </code></pre></div>
 <p>With <code>@pdk.pcell(ray=True)</code>, <code>.remote(...)</code> returns an <code>ObjectRef[int]</code> for the saved cell ID. Equivalent calls in one process reuse the same reference. <code>.get_cell(ref)</code> waits for the task and loads the result in the caller's session. Pass plain parameters to tasks and keep ORM objects and sessions in their owning processes.</p>
+<h2 id="look-up-a-saved-variant">Look up a saved variant</h2>
+<p>Use <code>pcell.get_cached_cell(**parameters)</code> inside the caller's database session. It returns the saved cell or <code>None</code> without initializing Ray or generating geometry. The lookup and worker use the same normalized key. Workers still lock and recheck the database before generating a missing variant.</p>
+<h2 id="submit-viewer-builds-as-ray-jobs">Submit viewer builds as Ray jobs</h2>
+<p>The default viewer retains its existing queue. To give each uncached top-level build a separate driver, install the web dependencies, <code>ray[default,client]</code> and a PostgreSQL driver in both environments. Configure a dedicated PostgreSQL database accessible by the viewer and the cluster. Set the same <code>RAY_AUTH_TOKEN</code> and database credentials in both environments.</p>
+<p>For an application exposing its remote PCell dictionary as <code>my_pdk.registry.cells</code>, configure the viewer with these example values.</p>
+<div class="highlight"><pre><span></span><code><span class="nb">export</span><span class="w"> </span><span class="nv">MASKYARD_BUILD_BACKEND</span><span class="o">=</span>ray_jobs
+<span class="nb">export</span><span class="w"> </span><span class="nv">MASKYARD_RAY_JOBS_ADDRESS</span><span class="o">=</span>http://ray:8265
+<span class="nb">export</span><span class="w"> </span><span class="nv">MASKYARD_RAY_REGISTRY</span><span class="o">=</span>my_pdk.registry:cells
+<span class="nb">export</span><span class="w"> </span><span class="nv">MASKYARD_RAY_WORKING_DIR</span><span class="o">=</span><span class="s2">"</span><span class="nv">$PWD</span><span class="s2">/src"</span>
+<span class="nb">export</span><span class="w"> </span><span class="nv">MASKYARD_PCELL_SOURCE_ROOT</span><span class="o">=</span><span class="s2">"</span><span class="nv">$PWD</span><span class="s2">/src"</span>
+<span class="nb">export</span><span class="w"> </span><span class="nv">MASKYARD_MAX_CONCURRENT_BUILDS</span><span class="o">=</span><span class="m">1</span>
+</code></pre></div>
+<p>Pass that same dictionary to <code>create_app(pcells=cells)</code>. Set <code>app.state.dashboard_url</code> to the dashboard URL reachable from the browser. Keep all credentials outside the uploaded source directory. Register shared source dependencies under the workspace root. Only a trusted registry can supply the job's import path.</p>
+<p>The backend needs permission to create the separate <code>maskyard_jobs</code> schema. Visit <code>/builds</code> for saved requests, active submissions, cancellation and retry. The dispatcher resumes monitoring existing submissions after a viewer restart. The web process does not need a Ray Client connection in this mode.</p>
 
 
 

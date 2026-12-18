@@ -1,3 +1,5 @@
+from importlib.metadata import version
+
 import klayout.db as kdb
 from klayout import lay
 
@@ -19,6 +21,8 @@ from .writer import (
     submit_cell,
 )
 
+__version__ = version("maskyard")
+
 __all__ = [
     "Cell",
     "CellPort",
@@ -35,6 +39,7 @@ __all__ = [
     "SymmetricCrossSection",
     "VirtualCell",
     "VirtualInstance",
+    "__version__",
     "create_virtual_cell",
     "get_or_create_cross_section",
     "get_or_create_pdk",

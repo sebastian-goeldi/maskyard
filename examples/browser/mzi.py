@@ -17,9 +17,9 @@ def _():
 
 @app.cell
 async def _(mo):
-    from contextvars import copy_context
     import os
     import sys
+    from contextvars import copy_context
 
     if sys.platform == "emscripten":
         import micropip
@@ -44,6 +44,7 @@ async def _(mo):
     # The PDK is examples/chip_30_mzis.py, one folder up.
     sys.path.insert(0, str(mo.notebook_dir().parent))
     import chip_30_mzis as kit
+
     from maskyard import lay
 
     # Keep the PDK in the context that registered the PCells.
@@ -87,20 +88,21 @@ def _(kit):
 
 
 @app.cell
-def _(build_mzi, delta_um, kit_context, lay, mo):
+def _(build_mzi, delta_um, kit_context):
     mzi = kit_context.run(build_mzi, delta_um)
-    kit_context.run(mzi.write, "mzi.gds")
+    gds_path = "mzi.gds"
+    kit_context.run(mzi.write, gds_path)
+    return (gds_path,)
 
 
 @app.cell
-def _():
+def _(gds_path, lay, mo):
     view = lay.LayoutView()
     view.set_config("drawing-workers", "0")
-    view.load_layout("mzi.gds")
+    view.load_layout(gds_path)
     view.max_hier()
     view.zoom_fit()
     mo.image(src=bytes(view.get_pixels_with_options(1600, 600).to_png_data()), width="100%")
-    return
 
 
 if __name__ == "__main__":

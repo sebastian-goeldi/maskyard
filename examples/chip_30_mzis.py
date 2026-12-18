@@ -46,6 +46,8 @@ CHIP_HEIGHT = 1180.0
 WG = kdb.LayerInfo(1, 0)
 LABEL = kdb.LayerInfo(10, 0)
 OUTLINE = kdb.LayerInfo(99, 0)
+# Pyodide cannot start the batched writer thread, so write cells directly there.
+USE_WRITER = sys.platform != "emscripten"
 
 
 def nm(x: float) -> int:
@@ -153,7 +155,7 @@ else:
     strip = saved_strip
 
 
-@pdk.pcell(use_writer=True)
+@pdk.pcell(use_writer=USE_WRITER)
 def straight(length: float) -> Cell:
     """Build a strip waveguide with west- and east-facing ports.
 
@@ -168,7 +170,7 @@ def straight(length: float) -> Cell:
     """
     if length <= 0:
         raise ValueError("Straight length must be positive")
-    cell = pdk.create_cell(persist=False)
+    cell = pdk.create_cell(persist=not USE_WRITER)
     box(cell, WG, 0, -WIDTH / 2, length, WIDTH / 2)
     cell.attach_port("o1", strip, port_type="optical", trans=kdb.Trans(2, False, 0, 0))
     cell.attach_port(
@@ -177,7 +179,7 @@ def straight(length: float) -> Cell:
     return cell
 
 
-@pdk.pcell(use_writer=True)
+@pdk.pcell(use_writer=USE_WRITER)
 def bend_euler(radius: float = RADIUS) -> Cell:
     """Build a quarter-turn strip waveguide from an Euler backbone.
 
@@ -187,7 +189,7 @@ def bend_euler(radius: float = RADIUS) -> Cell:
     Returns:
         The bend cell with ports at the backbone endpoints.
     """
-    cell = pdk.create_cell(persist=False)
+    cell = pdk.create_cell(persist=not USE_WRITER)
     points = euler_bend_points(angle_amount=90, radius=radius)
     cell.shapes(WG).insert(to_dbu(kdb.DPath(points, WIDTH)))
     end = points[-1]
@@ -201,10 +203,10 @@ def bend_euler(radius: float = RADIUS) -> Cell:
     return cell
 
 
-@pdk.pcell(use_writer=True)
+@pdk.pcell(use_writer=USE_WRITER)
 def mmi1x2() -> Cell:
     """Build a tapered splitter with one input port and two output ports."""
-    cell = pdk.create_cell(persist=False)
+    cell = pdk.create_cell(persist=not USE_WRITER)
     box(cell, WG, 0, -3, 20, 3)
     box(cell, WG, -10, -WIDTH / 2, -6, WIDTH / 2)
     taper(cell, -6, 0, 0, WIDTH, 1.5)
@@ -223,7 +225,7 @@ def mmi1x2() -> Cell:
     return cell
 
 
-@pdk.pcell(use_writer=True)
+@pdk.pcell(use_writer=USE_WRITER)
 def arm_transition(offset: float) -> Cell:
     """Connect two horizontal port directions using a pair of quarter bends.
 
@@ -238,7 +240,7 @@ def arm_transition(offset: float) -> Cell:
     if vertical <= 0:
         raise ValueError("Offset is too small for two bends")
     bend = bend_euler()
-    cell = pdk.create_cell(persist=False)
+    cell = pdk.create_cell(persist=not USE_WRITER)
     cell.add_instance(bend, name="bend_in")
     cell.add_instance(
         straight(vertical),
@@ -260,7 +262,7 @@ def arm_transition(offset: float) -> Cell:
     return cell
 
 
-@pdk.pcell(use_writer=True)
+@pdk.pcell(use_writer=USE_WRITER)
 def mzi(delta_length: float) -> Cell:
     """Build a Mach-Zehnder interferometer with a mirrored output combiner.
 
@@ -272,7 +274,7 @@ def mzi(delta_length: float) -> Cell:
     """
     if delta_length < 0:
         raise ValueError("delta_length must be nonnegative")
-    cell = pdk.create_cell(persist=False)
+    cell = pdk.create_cell(persist=not USE_WRITER)
     splitter = mmi1x2()
     cell.add_instance(splitter, name="splitter")
     cell.add_instance(
@@ -311,21 +313,21 @@ def mzi(delta_length: float) -> Cell:
     return cell
 
 
-@pdk.pcell(use_writer=True)
+@pdk.pcell(use_writer=USE_WRITER)
 def fill_wg() -> Cell:
     """Build the 200 nm square waveguide fill pattern."""
-    cell = pdk.create_cell("FILL_WG", persist=False)
+    cell = pdk.create_cell("FILL_WG", persist=not USE_WRITER)
     box(cell, WG, 0, 0, 0.2, 0.2)
     return cell
 
 
-@pdk.pcell(use_writer=True)
+@pdk.pcell(use_writer=USE_WRITER)
 def chip() -> Cell:
     """Arrange 30 interferometers in five columns and six rows.
 
     Path-length differences run from 2 to 60 micrometers.
     """
-    cell = pdk.create_cell(persist=False)
+    cell = pdk.create_cell(persist=not USE_WRITER)
     for index in range(30):
         delta_length = 2.0 * (index + 1)
         column, row = index % 5, index // 5

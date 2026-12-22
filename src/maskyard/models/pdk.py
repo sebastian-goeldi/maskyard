@@ -1005,7 +1005,7 @@ def _register_pcell(
         root = settings.pcell_source_root.resolve()
         if file.is_relative_to(root):
             file = file.relative_to(root)
-    lock_key = identity(str(session.get_bind().engine.url), str(file))
+    lock_key = identity(str(session.get_bind().engine.url), file.as_posix())
     with generation_lock(lock_key, session.get_bind().engine):
         file_hash = source_hash(file)
         pdk_id = get_or_create_pdk(pdk_name).id

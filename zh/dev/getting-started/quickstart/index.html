@@ -920,6 +920,16 @@
 <span class="o">)</span>
 <span class="nb">printf</span><span class="w"> </span><span class="s1">'Outputs are in %s\n'</span><span class="w"> </span><span class="s2">"</span><span class="nv">$scratch</span><span class="s2">"</span>
 </code></pre></div>
+<p>在 Windows 的 PowerShell 中，请改为运行以下命令。</p>
+<div class="highlight"><pre><span></span><code><span class="nv">$repo</span> <span class="p">=</span> <span class="nv">$PWD</span><span class="p">.</span><span class="n">Path</span>
+<span class="nv">$scratch</span> <span class="p">=</span> <span class="p">(</span><span class="nb">New-Item</span> <span class="n">-ItemType</span> <span class="n">Directory</span> <span class="s2">"$env:TEMP/maskyard-</span><span class="p">$(</span><span class="nb">New-Guid</span><span class="p">)</span><span class="s2">"</span><span class="p">).</span><span class="n">FullName</span>
+<span class="nv">$env:MASKYARD_DATABASE_URL</span> <span class="p">=</span> <span class="s2">"sqlite:///$scratch/quickstart.db"</span>
+<span class="nb">Push-Location</span> <span class="nv">$scratch</span>
+<span class="n">uv</span> <span class="n">run</span> <span class="p">-</span><span class="n">-project</span> <span class="nv">$repo</span> <span class="p">-</span><span class="n">-locked</span> <span class="n">python</span> <span class="s2">"$repo/docs/examples/quickstart.py"</span>
+<span class="nb">Pop-Location</span>
+<span class="nb">Remove-Item</span> <span class="n">Env</span><span class="p">:</span><span class="n">MASKYARD_DATABASE_URL</span>
+<span class="s2">"Outputs are in $scratch"</span>
+</code></pre></div>
 <h2 id="save-and-export">创建、保存和导出</h2>
 <p>脚本在层号 1、数据类型 0 的层上插入一个矩形，提交单元，然后在新会话中按 ID 重新加载该单元。脚本导出 <code>first_cell.gds</code>，并通过 KLayout 的 Python API 重新打开文件。默认数据库单位为 0.001 µm，因此矩形尺寸为 10 × 5 µm。</p>
 <div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">maskyard</span><span class="w"> </span><span class="kn">import</span> <span class="n">Cell</span><span class="p">,</span> <span class="n">kdb</span>

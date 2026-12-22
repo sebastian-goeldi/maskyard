@@ -34,6 +34,7 @@ from .render_cache import (
     get_cell_cache,
     load_cache_index,
 )
+from .shared_files import retry_if_in_use
 
 
 class _InstancePlacement(TypedDict):
@@ -355,7 +356,7 @@ def cell_layout_chunk(cell_id: int, layer_number: int, chunk_number: int) -> Res
                 status_code=503, detail="Could not generate render chunk"
             )
     return Response(
-        content=path.read_bytes(),
+        content=retry_if_in_use(path.read_bytes),
         media_type="application/octet-stream",
         headers={"Content-Encoding": "gzip"},
     )

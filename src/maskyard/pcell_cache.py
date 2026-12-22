@@ -2,16 +2,23 @@
 
 from __future__ import annotations
 
+import sys
 from contextlib import contextmanager
-from fcntl import LOCK_EX, LOCK_UN, flock
 from hashlib import sha256
 from pathlib import Path
 from pickle import PicklingError, dumps
 from tempfile import gettempdir
 from typing import TYPE_CHECKING
 
+if sys.platform == "win32":
+    from msvcrt import LK_NBLCK, LK_UNLCK, locking
+    from time import sleep
+else:
+    from fcntl import LOCK_EX, LOCK_UN, flock
+
 if TYPE_CHECKING:
     from collections.abc import Generator
+    from io import BufferedRandom
 
     from sqlalchemy.engine import Engine
 
@@ -48,6 +55,31 @@ def identity(*parts: str) -> str:
     return digest.hexdigest()
 
 
+def _lock(lock_file: BufferedRandom) -> None:
+    """Wait for an exclusive lock on an open file."""
+    if sys.platform == "win32":
+        # The blocking mode gives up after ten seconds, so poll instead.
+        lock_file.seek(0)
+        while True:
+            try:
+                locking(lock_file.fileno(), LK_NBLCK, 1)
+            except PermissionError:
+                sleep(0.01)
+            else:
+                return
+    else:
+        flock(lock_file, LOCK_EX)
+
+
+def _unlock(lock_file: BufferedRandom) -> None:
+    """Release a lock taken by `_lock`."""
+    if sys.platform == "win32":
+        lock_file.seek(0)
+        locking(lock_file.fileno(), LK_UNLCK, 1)
+    else:
+        flock(lock_file, LOCK_UN)
+
+
 @contextmanager
 def generation_lock(key: str, engine: Engine | None = None) -> Generator[None]:
     """Hold an exclusive lock while checking and generating one cache entry.
@@ -72,8 +104,8 @@ def generation_lock(key: str, engine: Engine | None = None) -> Generator[None]:
         return
     _LOCK_DIRECTORY.mkdir(mode=0o700, parents=True, exist_ok=True)
     with (_LOCK_DIRECTORY / f"{key}.lock").open("a+b") as lock_file:
-        flock(lock_file, LOCK_EX)
+        _lock(lock_file)
         try:
             yield
         finally:
-            flock(lock_file, LOCK_UN)
+            _unlock(lock_file)

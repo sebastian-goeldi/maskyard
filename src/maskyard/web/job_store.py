@@ -23,7 +23,10 @@ def now() -> datetime:
 def revision(root: Path) -> str:
     """Fingerprint uploaded Python sources independently of their unpack location."""
     digest = sha256()
-    for path in sorted(root.rglob("*.py")):
+    # Windows paths sort without regard to case, so compare their parts as strings.
+    for path in sorted(
+        root.rglob("*.py"), key=lambda path: path.relative_to(root).parts
+    ):
         if "__pycache__" not in path.parts:
             digest.update(path.relative_to(root).as_posix().encode() + b"\0")
             digest.update(sha256(path.read_bytes()).digest())

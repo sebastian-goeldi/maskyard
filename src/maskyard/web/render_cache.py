@@ -28,6 +28,7 @@ from ..config import settings
 from ..engine import session_context
 from ..models.cell import Cell
 from ..models.geometry import Geometry
+from .shared_files import retry_if_in_use
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -168,7 +169,7 @@ def _flush_chunk(
     output = cell_dir / filename
     temporary = cell_dir / f".{filename}.{uuid4().hex}.tmp"
     temporary.write_bytes(gzip.compress(bytes(chunk.payload), compresslevel=4, mtime=0))
-    temporary.replace(output)
+    retry_if_in_use(lambda: temporary.replace(output))
     layer["chunks"].append(
         {"file": filename, "bbox": box_data(chunk.bbox), "shapes": chunk.shapes}
     )
@@ -243,7 +244,7 @@ def _database_stamp() -> int | None:
 @lru_cache(maxsize=256)
 def _read_cell_index(path: Path, _modified_ns: int) -> _CellIndex:
     """Read the per-cell manifest, caching it by path and modification time."""
-    return cast("_CellIndex", json.loads(path.read_text()))
+    return cast("_CellIndex", json.loads(retry_if_in_use(path.read_text)))
 
 
 def _valid_cell_index(path: Path, stamp: int | None) -> CellCache | None:
@@ -317,7 +318,7 @@ def get_cell_cache(cell_id: int, *, force: bool = False) -> CellCache:
                 separators=(",", ":"),
             )
         )
-        temporary.replace(path)
+        retry_if_in_use(lambda: temporary.replace(path))
         return cached
 
 
@@ -351,7 +352,7 @@ def build_cache() -> CacheIndex:
     output = root / "index.json"
     temporary = root / "index.json.tmp"
     temporary.write_text(json.dumps(index, separators=(",", ":")))
-    temporary.replace(output)
+    retry_if_in_use(lambda: temporary.replace(output))
     # Remove chunks superseded by the completed index, including old builds.
     referenced = {
         root / cell_id / chunk["file"]
@@ -362,7 +363,7 @@ def build_cache() -> CacheIndex:
     for pattern in ("*/*.bin", "*/*.bin.gz"):
         for path in root.glob(pattern):
             if path not in referenced:
-                path.unlink()
+                retry_if_in_use(path.unlink)
     _read_cache_index.cache_clear()
     return index
 
@@ -370,7 +371,7 @@ def build_cache() -> CacheIndex:
 @lru_cache(maxsize=4)
 def _read_cache_index(path: Path, _modified_ns: int) -> CacheIndex:
     """Load the global index and validate its format version and database unit."""
-    index = cast("CacheIndex", json.loads(path.read_text()))
+    index = cast("CacheIndex", json.loads(retry_if_in_use(path.read_text)))
     if index.get("version") != FORMAT_VERSION or index.get("dbu") != settings.dbu:
         raise ValueError(
             "Render cache format or DBU differs from the database; rebuild it"

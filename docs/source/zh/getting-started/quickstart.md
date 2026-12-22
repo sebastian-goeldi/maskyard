@@ -13,6 +13,19 @@ scratch="$(mktemp -d)"
 printf 'Outputs are in %s\n' "$scratch"
 ```
 
+在 Windows 的 PowerShell 中，请改为运行以下命令。
+
+```powershell
+$repo = $PWD.Path
+$scratch = (New-Item -ItemType Directory "$env:TEMP/maskyard-$(New-Guid)").FullName
+$env:MASKYARD_DATABASE_URL = "sqlite:///$scratch/quickstart.db"
+Push-Location $scratch
+uv run --project $repo --locked python "$repo/docs/examples/quickstart.py"
+Pop-Location
+Remove-Item Env:MASKYARD_DATABASE_URL
+"Outputs are in $scratch"
+```
+
 ## 创建、保存和导出 { #save-and-export }
 
 脚本在层号 1、数据类型 0 的层上插入一个矩形，提交单元，然后在新会话中按 ID 重新加载该单元。脚本导出 `first_cell.gds`，并通过 KLayout 的 Python API 重新打开文件。默认数据库单位为 0.001 µm，因此矩形尺寸为 10 × 5 µm。

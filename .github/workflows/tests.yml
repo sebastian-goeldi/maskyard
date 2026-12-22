@@ -1,0 +1,26 @@
+name: Tests
+
+on:
+  pull_request:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      # Report both platforms, since a change can break only one of them.
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - uses: astral-sh/setup-uv@v7
+      # The docs group provides the HTTP client for the viewer tests.
+      - run: uv run --locked --group docs --extra web --extra ray pytest
+      - run: uv run --locked --group docs --extra web --extra ray python docs/scripts/check_examples.py

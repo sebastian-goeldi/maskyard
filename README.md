@@ -62,15 +62,13 @@ designing the Maskyard logo.
 
 ## License
 
-Maskyard is free software: you can redistribute it and/or modify it under
-the terms of the GNU Affero General Public License as published by the Free
-Software Foundation, either version 3 of the License, or (at your option) any
-later version. See [LICENSE](LICENSE) for the full text.
+Maskyard is licensed under the Apache License, Version 2.0. See
+[LICENSE](LICENSE) for the full text.
 
 All assets in [`docs/assets/logo/`](docs/assets/logo), including the logo and
 favicon, are © 2026 Sebastian Goeldi. All rights reserved. The
 [logo license](docs/assets/logo/LICENSE) governs these assets separately from
-the software’s AGPL. Forks used solely to contribute changes upstream may keep
+the software’s Apache License 2.0. Forks used solely to contribute changes upstream may keep
 these assets. Independent forks must remove the assets and references to them
 unless Sebastian Goeldi gives written permission.
 

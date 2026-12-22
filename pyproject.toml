@@ -3,7 +3,7 @@ name = "maskyard"
 version = "0.0.3"
 description = "Build, store, and inspect chip layouts with Python and KLayout."
 readme = "README.md"
-license = "AGPL-3.0-or-later"
+license = "Apache-2.0"
 license-files = ["LICENSE"]
 authors = [
     { name = "Sebastian Goeldi", email = "sebastian.goeldi@protonmail.com" }

@@ -83,9 +83,6 @@ def euler_bend_points(
 ) -> list[kdb.DPoint]:
     """Sample an Euler bend backbone from the origin.
 
-    Adapted from KFactory's euler_bend_points (MIT license). See EULER_LICENSE.txt for
-    the retained copyright and license notice.
-
     Args:
         angle_amount: Total turn in degrees.
         radius: Radius at the midpoint of the bend in micrometers.

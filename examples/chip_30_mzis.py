@@ -35,6 +35,8 @@ from maskyard.models.layer import Layer  # noqa: E402
 if TYPE_CHECKING:
     from maskyard.models.cell import Cell
 
+# Pyodide cannot start the background writer thread.
+USE_WRITER = sys.platform != "emscripten"
 DBU = 0.001
 WIDTH = 0.5
 RADIUS = 8.0
